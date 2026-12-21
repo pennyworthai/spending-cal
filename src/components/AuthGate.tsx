@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
-import { Lock, Mail, ShieldCheck, KeyRound, Delete } from 'lucide-react';
+import { Lock, Mail, ShieldCheck, KeyRound, Delete, Hash } from 'lucide-react';
 import { SupabaseClient } from '@supabase/supabase-js';
-import { saveRuntimeSupabaseConfig } from '../lib/supabase';
+import { getSupabaseConfig, saveRuntimeSupabaseConfig } from '../lib/supabase';
 
 interface AuthGateProps {
   client: SupabaseClient | null;
@@ -17,6 +17,8 @@ export const AuthGate: React.FC<AuthGateProps> = ({
   const [authMode, setAuthMode] = useState<'signin' | 'signup' | 'magic'>('signin');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [otpCode, setOtpCode] = useState('');
+  const [awaitingOtpType, setAwaitingOtpType] = useState<'email' | 'signup' | null>(null);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
@@ -29,7 +31,25 @@ export const AuthGate: React.FC<AuthGateProps> = ({
     if (!client) return;
     setLoading(true);
     setErrorMsg(null);
+    setInfoMsg(null);
     try {
+      const cfg = getSupabaseConfig();
+      if (cfg && typeof fetch === 'function') {
+        const res = await fetch(`${cfg.url}/auth/v1/settings`, {
+          headers: { apikey: cfg.key },
+        }).catch(() => null);
+        if (res && res.ok) {
+          const settings = (await res.json()) as { external?: { google?: boolean } };
+          if (settings.external && settings.external.google === false) {
+            setErrorMsg(
+              'Google Sign-In is disabled in Supabase right now. Enable Google under Authentication → Providers in Supabase Dashboard, or sign in with your Email & Password below.'
+            );
+            setLoading(false);
+            return;
+          }
+        }
+      }
+
       const { error } = await client.auth.signInWithOAuth({
         provider: 'google',
         options: {
@@ -57,7 +77,10 @@ export const AuthGate: React.FC<AuthGateProps> = ({
           options: { emailRedirectTo: window.location.origin },
         });
         if (error) throw error;
-        setInfoMsg('Magic sign-in link sent! Check your email and open it on this phone.');
+        setAwaitingOtpType('email');
+        setInfoMsg(
+          'Sent! Open the Magic Link in your email OR enter the 6-digit code below.'
+        );
       } else if (authMode === 'signup') {
         const { data, error } = await client.auth.signUp({
           email: email.trim(),
@@ -66,7 +89,10 @@ export const AuthGate: React.FC<AuthGateProps> = ({
         });
         if (error) throw error;
         if (!data.session) {
-          setInfoMsg('Account created! Check your email to confirm, then sign in.');
+          setAwaitingOtpType('signup');
+          setInfoMsg(
+            'Account created! Tap the link in your email OR enter the 6-digit code below.'
+          );
         }
       } else {
         const { error } = await client.auth.signInWithPassword({
@@ -77,6 +103,37 @@ export const AuthGate: React.FC<AuthGateProps> = ({
       }
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Authentication failed.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleVerifyOtp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanedToken = otpCode.replace(/\s+/g, '');
+    if (!client || !email.trim() || cleanedToken.length < 6) return;
+    setLoading(true);
+    setErrorMsg(null);
+
+    try {
+      const primaryType = awaitingOtpType ?? 'email';
+      const { error } = await client.auth.verifyOtp({
+        email: email.trim(),
+        token: cleanedToken,
+        type: primaryType,
+      });
+      if (error) {
+        // Fallback between 'email' and 'signup' token types
+        const fallbackType = primaryType === 'signup' ? 'email' : 'signup';
+        const retry = await client.auth.verifyOtp({
+          email: email.trim(),
+          token: cleanedToken,
+          type: fallbackType,
+        });
+        if (retry.error) throw error;
+      }
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Invalid or expired 6-digit code.');
     } finally {
       setLoading(false);
     }
@@ -225,7 +282,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                 [
                   ['signin', 'Sign In'],
                   ['signup', 'Sign Up'],
-                  ['magic', 'Magic Link'],
+                  ['magic', 'Email Code'],
                 ] as const
               ).map(([mode, label]) => (
                 <button
@@ -235,6 +292,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                     setAuthMode(mode);
                     setErrorMsg(null);
                     setInfoMsg(null);
+                    setAwaitingOtpType(mode === 'magic' ? 'email' : null);
                   }}
                   className={`pressable min-h-[38px] rounded-xl text-xs font-semibold ${
                     authMode === mode ? 'bg-white text-slate-950 shadow-xs' : 'text-slate-600'
@@ -298,12 +356,45 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                 {loading
                   ? 'Please wait...'
                   : authMode === 'magic'
-                    ? 'Send Magic Link'
+                    ? 'Send Email Code / Link'
                     : authMode === 'signup'
                       ? 'Create Private Account'
                       : 'Sign In to RupeeFlow'}
               </button>
             </form>
+
+            {(authMode === 'magic' || awaitingOtpType) && (
+              <form
+                onSubmit={handleVerifyOtp}
+                className="space-y-2 rounded-2xl border border-slate-200/80 bg-slate-50 p-3"
+              >
+                <label htmlFor="auth-otp" className="block text-xs font-medium text-slate-700">
+                  Already got a 6-digit email code?
+                </label>
+                <div className="flex gap-2">
+                  <div className="relative flex-1">
+                    <Hash className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                    <input
+                      id="auth-otp"
+                      type="text"
+                      inputMode="numeric"
+                      maxLength={8}
+                      value={otpCode}
+                      onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, '').slice(0, 8))}
+                      placeholder="6-digit code"
+                      className="min-h-[44px] w-full rounded-xl border border-slate-200 bg-white pr-3 pl-9 text-sm tracking-widest text-slate-900 focus:border-slate-500 focus:outline-none"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={loading || otpCode.length < 6 || !email.trim()}
+                    className="pressable min-h-[44px] rounded-xl bg-emerald-700 px-4 text-xs font-semibold text-white disabled:opacity-40"
+                  >
+                    Verify Code
+                  </button>
+                </div>
+              </form>
+            )}
           </div>
         )}
       </div>

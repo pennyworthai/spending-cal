@@ -9,7 +9,8 @@ describe('RupeeFlow Mobile PWA UI & Auth Gate', () => {
     window.localStorage.clear();
   });
 
-  it('blocks dashboard behind AuthGate when Supabase client is configured and unauthenticated', () => {
+  it('blocks dashboard behind AuthGate and supports 6-digit email OTP verification', async () => {
+    const verifyOtp = vi.fn().mockResolvedValue({ error: null });
     const mockClient = {
       auth: {
         getSession: vi.fn().mockResolvedValue({ data: { session: null } }),
@@ -19,7 +20,8 @@ describe('RupeeFlow Mobile PWA UI & Auth Gate', () => {
         signInWithOAuth: vi.fn(),
         signInWithPassword: vi.fn(),
         signUp: vi.fn(),
-        signInWithOtp: vi.fn(),
+        signInWithOtp: vi.fn().mockResolvedValue({ error: null }),
+        verifyOtp,
       },
     } as unknown as NonNullable<typeof supabaseMod.supabase>;
 
@@ -28,6 +30,23 @@ describe('RupeeFlow Mobile PWA UI & Auth Gate', () => {
     expect(screen.getByRole('button', { name: /Continue with Google/i })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Sign In to RupeeFlow/i })).toBeInTheDocument();
     expect(screen.queryByText(/Daily Safe-to-Spend/i)).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Email Code/i }));
+    fireEvent.change(screen.getByLabelText(/Email Address/i), {
+      target: { value: 'user@example.com' },
+    });
+    fireEvent.change(screen.getByLabelText(/Already got a 6-digit email code/i), {
+      target: { value: '123456' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Verify Code/i }));
+
+    await waitFor(() => {
+      expect(verifyOtp).toHaveBeenCalledWith({
+        email: 'user@example.com',
+        token: '123456',
+        type: 'email',
+      });
+    });
   });
 
   it('renders onboarding state in local mode, loads sample month, and logs a food expense with manual bucket toggle', async () => {
