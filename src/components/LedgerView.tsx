@@ -2,9 +2,15 @@ import React, { useMemo, useRef, useState } from 'react';
 import {
   Archive,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Circle,
+  Cloud,
   Download,
+  Lock,
+  LogOut,
   Plus,
+  RefreshCw,
   RotateCcw,
   Search,
   Trash2,
@@ -19,6 +25,14 @@ import { MoneyText } from './MoneyText';
 interface LedgerViewProps {
   state: FinanceState;
   metrics: DashboardMetrics;
+  userEmail?: string | null;
+  syncStatus: 'local' | 'synced' | 'syncing' | 'offline' | 'error';
+  pinEnabled: boolean;
+  onSyncNow?: () => void;
+  onSignOut?: () => void;
+  onSetPin: (pin: string) => Promise<void>;
+  onClearPin: () => void;
+  onLockNow: () => void;
   onToggleExpenseBucket: (expenseId: string, nextBucket: ExpenseBucket) => void;
   onDeleteExpense: (expenseId: string) => void;
   onDeleteDeposit: (depositId: string) => void;
@@ -36,6 +50,14 @@ type FilterTab = 'all' | 'needs' | 'enjoyment' | 'income';
 export const LedgerView: React.FC<LedgerViewProps> = ({
   state,
   metrics,
+  userEmail,
+  syncStatus,
+  pinEnabled,
+  onSyncNow,
+  onSignOut,
+  onSetPin,
+  onClearPin,
+  onLockNow,
   onToggleExpenseBucket,
   onDeleteExpense,
   onDeleteDeposit,
@@ -56,6 +78,9 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
   const [billDueDay, setBillDueDay] = useState('5');
   const [confirmSweep, setConfirmSweep] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
+  const [expandedArchiveId, setExpandedArchiveId] = useState<string | null>(null);
+  const [pinInput, setPinInput] = useState('');
+  const [showPinForm, setShowPinForm] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -146,6 +171,18 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
     setShowBillForm(false);
   };
 
+  const handlePinSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      await onSetPin(pinInput);
+      setPinInput('');
+      setShowPinForm(false);
+      setStatusMsg('4-digit PIN lock enabled.');
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? err.message : 'Enter a 4-digit PIN.');
+    }
+  };
+
   const triggerDownload = (filename: string, content: string, mime: string) => {
     const blob = new Blob([content], { type: mime });
     const url = URL.createObjectURL(blob);
@@ -191,6 +228,103 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
 
   return (
     <div className="space-y-4">
+      {/* Cloud Account & PIN Security */}
+      <section className="frosted-card rounded-3xl p-4">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-slate-900 text-white">
+              <Cloud className="h-5 w-5" />
+            </div>
+            <div>
+              <div className="text-sm font-semibold text-slate-950">
+                {userEmail ? userEmail : 'Device-Only Storage'}
+              </div>
+              <div className="text-xs text-slate-500">
+                {syncStatus === 'synced' && 'Cloud synced · Row-Level Security active'}
+                {syncStatus === 'syncing' && 'Syncing to Supabase...'}
+                {syncStatus === 'offline' && 'Offline · queued to sync automatically'}
+                {syncStatus === 'error' && 'Sync issue · saved safely on device'}
+                {syncStatus === 'local' && 'Local mode · saved on this device'}
+              </div>
+            </div>
+          </div>
+
+          {userEmail && onSyncNow && (
+            <button
+              type="button"
+              onClick={onSyncNow}
+              aria-label="Sync now"
+              className="pressable flex h-10 w-10 items-center justify-center rounded-xl bg-slate-100 text-slate-700"
+            >
+              <RefreshCw className={`h-4 w-4 ${syncStatus === 'syncing' ? 'animate-spin' : ''}`} />
+            </button>
+          )}
+        </div>
+
+        <div className="mt-3 flex flex-wrap gap-2">
+          {pinEnabled ? (
+            <>
+              <button
+                type="button"
+                onClick={onLockNow}
+                className="pressable inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-slate-900 px-3 text-xs font-semibold text-white"
+              >
+                <Lock className="h-3.5 w-3.5" /> Lock Now
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onClearPin();
+                  setStatusMsg('4-digit PIN lock removed.');
+                }}
+                className="pressable min-h-[40px] rounded-xl bg-slate-100 px-3 text-xs font-semibold text-slate-700"
+              >
+                Disable PIN
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setShowPinForm((v) => !v)}
+              className="pressable inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-slate-100 px-3 text-xs font-semibold text-slate-800"
+            >
+              <Lock className="h-3.5 w-3.5" /> Set 4-Digit App PIN
+            </button>
+          )}
+
+          {userEmail && onSignOut && (
+            <button
+              type="button"
+              onClick={onSignOut}
+              className="pressable inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-rose-50 px-3 text-xs font-semibold text-rose-700"
+            >
+              <LogOut className="h-3.5 w-3.5" /> Sign Out
+            </button>
+          )}
+        </div>
+
+        {showPinForm && (
+          <form onSubmit={handlePinSave} className="mt-3 flex gap-2">
+            <input
+              type="password"
+              inputMode="numeric"
+              maxLength={4}
+              pattern="\d{4}"
+              value={pinInput}
+              onChange={(e) => setPinInput(e.target.value.replace(/\D/g, '').slice(0, 4))}
+              placeholder="Enter 4-digit PIN"
+              className="min-h-[42px] flex-1 rounded-xl border border-slate-200 px-3 text-sm"
+            />
+            <button
+              type="submit"
+              className="pressable min-h-[42px] rounded-xl bg-slate-900 px-4 text-xs font-semibold text-white"
+            >
+              Save PIN
+            </button>
+          </form>
+        )}
+      </section>
+
       {/* Transactions Ledger */}
       <section className="frosted-card rounded-3xl p-4">
         <h2 className="text-sm font-semibold text-slate-950">Activity Ledger</h2>
@@ -392,14 +526,14 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
         )}
       </section>
 
-      {/* Month-End Close & Sweep */}
+      {/* Month-End Close & Sweep + Daily/Monthly History Archive */}
       <section className="frosted-card rounded-3xl p-4">
         <div className="flex items-start gap-2.5">
           <Archive className="mt-0.5 h-5 w-5 text-slate-700" />
           <div className="flex-1">
             <h2 className="text-sm font-semibold text-slate-950">Close Cycle & Sweep Leftovers</h2>
             <p className="mt-0.5 text-xs text-slate-500">
-              Unspent Needs + Enjoyment automatically sweep into Emergency Shield (up to 3 mos) and then Investments.
+              Unspent Needs + Enjoyment sweep into Emergency Shield (up to 3 mos) and then Investments. Past daily records stay saved in history.
             </p>
             <div className="mt-3 grid grid-cols-2 gap-2 rounded-2xl bg-slate-50 p-3 text-xs">
               <div>
@@ -431,7 +565,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
                   onClick={() => {
                     onCloseCycleSweep();
                     setConfirmSweep(false);
-                    setStatusMsg('Cycle closed and leftovers swept.');
+                    setStatusMsg('Cycle closed, leftovers swept, and daily history archived.');
                   }}
                   className="pressable min-h-[44px] flex-1 rounded-xl bg-emerald-700 text-xs font-semibold text-white"
                 >
@@ -452,29 +586,62 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
         {state.closedCycles.length > 0 && (
           <div className="mt-4 border-t border-slate-100 pt-3">
             <div className="mb-2 text-xs font-semibold text-slate-700">
-              Archived Cycles ({state.closedCycles.length})
+              Monthly & Daily History Archive ({state.closedCycles.length})
             </div>
             <div className="space-y-2">
-              {state.closedCycles.slice(0, 4).map((rec) => (
-                <div
-                  key={rec.id}
-                  className="flex items-center justify-between rounded-2xl bg-slate-50 px-3 py-2 text-xs"
-                >
-                  <div>
-                    <div className="font-semibold text-slate-900">{rec.label}</div>
-                    <div className="text-slate-500">
-                      Swept:{' '}
-                      <MoneyText
-                        amount={rec.sweptToEmergency + rec.sweptToInvestment}
-                        privacyBlur={privacy}
-                      />
-                    </div>
+              {state.closedCycles.map((rec) => {
+                const isExpanded = expandedArchiveId === rec.id;
+                const dailyExpenses = rec.archivedDetails?.expenses ?? [];
+                const dailyDeposits = rec.archivedDetails?.deposits ?? [];
+                return (
+                  <div key={rec.id} className="rounded-2xl bg-slate-50 px-3 py-2.5 text-xs">
+                    <button
+                      type="button"
+                      onClick={() => setExpandedArchiveId(isExpanded ? null : rec.id)}
+                      className="flex w-full items-center justify-between text-left"
+                    >
+                      <div>
+                        <div className="font-semibold text-slate-900">{rec.label}</div>
+                        <div className="text-slate-500">
+                          {formatDateShort(rec.startDate)} – {formatDateShort(rec.endDate)} · Swept{' '}
+                          <MoneyText
+                            amount={rec.sweptToEmergency + rec.sweptToInvestment}
+                            privacyBlur={privacy}
+                          />
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <span className="font-semibold text-slate-900">
+                          <MoneyText amount={rec.totalIncome} privacyBlur={privacy} />
+                        </span>
+                        {isExpanded ? (
+                          <ChevronUp className="h-4 w-4 text-slate-500" />
+                        ) : (
+                          <ChevronDown className="h-4 w-4 text-slate-500" />
+                        )}
+                      </div>
+                    </button>
+
+                    {isExpanded && (
+                      <div className="mt-2.5 space-y-1.5 border-t border-slate-200/70 pt-2">
+                        <div className="text-[11px] font-medium text-slate-600">
+                          {dailyDeposits.length} deposit(s) · {dailyExpenses.length} expense(s)
+                        </div>
+                        {dailyExpenses.slice(0, 12).map((exp) => (
+                          <div key={exp.id} className="flex justify-between text-[11px] text-slate-700">
+                            <span className="truncate pr-2">
+                              {formatDateShort(exp.date)} · {exp.title} ({exp.bucket})
+                            </span>
+                            <span className="font-semibold">
+                              -<MoneyText amount={exp.amount} privacyBlur={privacy} />
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
-                  <div className="text-right font-semibold text-slate-800">
-                    <MoneyText amount={rec.totalIncome} privacyBlur={privacy} />
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </div>
         )}
@@ -482,9 +649,9 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
 
       {/* Export, Backup & Demo Controls */}
       <section className="frosted-card rounded-3xl p-4">
-        <h2 className="text-sm font-semibold text-slate-950">Offline Backup & Exports</h2>
+        <h2 className="text-sm font-semibold text-slate-950">Backup & Exports</h2>
         <p className="mt-0.5 text-xs text-slate-500">
-          All data stays locally on your device. Export anytime for Excel or device migration.
+          Export anytime for Excel or restore across devices.
         </p>
 
         {statusMsg && (
@@ -545,7 +712,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
             onClick={() => setConfirmReset(true)}
             className="pressable mt-3 min-h-[40px] w-full rounded-xl text-xs font-semibold text-rose-600 hover:bg-rose-50"
           >
-            Reset All Local Data
+            Reset All Data
           </button>
         ) : (
           <div className="mt-3 flex gap-2">
@@ -554,7 +721,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
               onClick={() => {
                 onResetAll();
                 setConfirmReset(false);
-                setStatusMsg('Cleared local data.');
+                setStatusMsg('Cleared ledger data.');
               }}
               className="pressable min-h-[42px] flex-1 rounded-xl bg-rose-600 text-xs font-semibold text-white"
             >

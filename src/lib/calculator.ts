@@ -464,6 +464,10 @@ export function closeCurrentCycleAndSweep(
     sweptToEmergency: metrics.sweepPreview.toEmergency,
     sweptToInvestment: metrics.sweepPreview.toInvestment,
     closedAt: new Date().toISOString(),
+    archivedDetails: {
+      deposits: state.deposits,
+      expenses: state.expenses,
+    },
   };
 
   // Compute next cycle start and default month-end target

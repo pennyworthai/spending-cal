@@ -181,6 +181,8 @@ describe('50/25/15/10 financial engine', () => {
     expect(closed.emergency.startingBalance).toBe(75000);
     expect(closed.cumulativeInvestedTotal).toBe(7000); // 5,000 allocated + 2,000 swept
     expect(closed.closedCycles).toHaveLength(1);
+    expect(closed.closedCycles[0].archivedDetails?.deposits).toHaveLength(1);
+    expect(closed.closedCycles[0].archivedDetails?.expenses).toHaveLength(2);
   });
 
   it('escapes spreadsheet formulas in CSV and round-trips JSON backups', () => {

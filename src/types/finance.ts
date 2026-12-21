@@ -121,6 +121,10 @@ export interface ClosedCycleRecord {
   sweptToEmergency: number;
   sweptToInvestment: number;
   closedAt: string;
+  archivedDetails?: {
+    deposits: IncomeDeposit[];
+    expenses: ExpenseEntry[];
+  };
 }
 
 export interface AppSettings {

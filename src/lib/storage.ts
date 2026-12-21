@@ -1,7 +1,11 @@
 import { FinanceState } from '../types/finance';
-import { toLocalDateISO } from './format';
+import { generateUuid, toLocalDateISO } from './format';
 
-const STORAGE_KEY = 'rupeeflow_finance_state_v1';
+const STORAGE_KEY_PREFIX = 'rupeeflow_finance_state_v1';
+
+function getStorageKey(scopeId = 'local'): string {
+  return scopeId === 'local' ? STORAGE_KEY_PREFIX : `${STORAGE_KEY_PREFIX}_${scopeId}`;
+}
 
 export function createInitialCycle(today: Date = new Date()) {
   const start = new Date(today.getFullYear(), today.getMonth(), 1);
@@ -104,12 +108,12 @@ export function createSampleDemoState(today: Date = new Date()): FinanceState {
     emergency: {
       startingBalance: 54000,
       monthlyNeedsBaseline: 30000,
-      targetMonths: 3, // ₹90,000 target (currently 60% funded)
+      targetMonths: 3,
     },
     cumulativeInvestedTotal: 145000,
     deposits: [
       {
-        id: 'dep_demo_1',
+        id: generateUuid(),
         streamId: 'stream_retainer',
         amount: 65000,
         note: 'Monthly UI retainer',
@@ -118,7 +122,7 @@ export function createSampleDemoState(today: Date = new Date()): FinanceState {
         checklistDone: { investment: true, emergency: true, needs: true, enjoyment: true },
       },
       {
-        id: 'dep_demo_2',
+        id: generateUuid(),
         streamId: 'stream_freelance',
         amount: 45000,
         note: 'Product sprint milestone',
@@ -135,7 +139,7 @@ export function createSampleDemoState(today: Date = new Date()): FinanceState {
     ],
     expenses: [
       {
-        id: 'exp_demo_1',
+        id: generateUuid(),
         amount: 1450,
         title: 'Weekly groceries & produce',
         categoryId: 'groceries',
@@ -144,7 +148,7 @@ export function createSampleDemoState(today: Date = new Date()): FinanceState {
         createdAt: `${todayIso}T09:15:00.000Z`,
       },
       {
-        id: 'exp_demo_2',
+        id: generateUuid(),
         amount: 240,
         title: 'Specialty cold brew',
         categoryId: 'coffee_snacks',
@@ -153,7 +157,7 @@ export function createSampleDemoState(today: Date = new Date()): FinanceState {
         createdAt: `${todayIso}T11:30:00.000Z`,
       },
       {
-        id: 'exp_demo_3',
+        id: generateUuid(),
         amount: 320,
         title: 'Home tiffin lunch',
         categoryId: 'home_meals',
@@ -162,7 +166,7 @@ export function createSampleDemoState(today: Date = new Date()): FinanceState {
         createdAt: `${d2}T13:20:00.000Z`,
       },
       {
-        id: 'exp_demo_4',
+        id: generateUuid(),
         amount: 780,
         title: 'Zomato team dinner',
         categoryId: 'dining_out',
@@ -182,9 +186,9 @@ export function createSampleDemoState(today: Date = new Date()): FinanceState {
   };
 }
 
-export function loadState(): FinanceState {
+export function loadState(scopeId = 'local'): FinanceState {
   try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
+    const raw = window.localStorage.getItem(getStorageKey(scopeId));
     if (!raw) return createDefaultState();
     const parsed = JSON.parse(raw) as Partial<FinanceState>;
     const fallback = createDefaultState();
@@ -194,12 +198,14 @@ export function loadState(): FinanceState {
       cycle: { ...fallback.cycle, ...parsed.cycle },
       emergency: { ...fallback.emergency, ...parsed.emergency },
       settings: { ...fallback.settings, ...parsed.settings },
-      incomeStreams: Array.isArray(parsed.incomeStreams) && parsed.incomeStreams.length
-        ? parsed.incomeStreams
-        : fallback.incomeStreams,
-      investmentAssets: Array.isArray(parsed.investmentAssets) && parsed.investmentAssets.length
-        ? parsed.investmentAssets
-        : fallback.investmentAssets,
+      incomeStreams:
+        Array.isArray(parsed.incomeStreams) && parsed.incomeStreams.length
+          ? parsed.incomeStreams
+          : fallback.incomeStreams,
+      investmentAssets:
+        Array.isArray(parsed.investmentAssets) && parsed.investmentAssets.length
+          ? parsed.investmentAssets
+          : fallback.investmentAssets,
       deposits: Array.isArray(parsed.deposits) ? parsed.deposits : [],
       fixedBills: Array.isArray(parsed.fixedBills) ? parsed.fixedBills : [],
       expenses: Array.isArray(parsed.expenses) ? parsed.expenses : [],
@@ -211,9 +217,17 @@ export function loadState(): FinanceState {
   }
 }
 
-export function saveState(state: FinanceState): void {
+export function hasSavedState(scopeId = 'local'): boolean {
   try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    return Boolean(window.localStorage.getItem(getStorageKey(scopeId)));
+  } catch {
+    return false;
+  }
+}
+
+export function saveState(state: FinanceState, scopeId = 'local'): void {
+  try {
+    window.localStorage.setItem(getStorageKey(scopeId), JSON.stringify(state));
   } catch {
     // Ignore storage quota errors silently in restricted private tabs
   }
