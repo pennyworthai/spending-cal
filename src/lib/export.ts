@@ -15,7 +15,18 @@ function escapeCsvCell(value: string | number): string {
 export function buildTransactionsCsv(state: FinanceState): string {
   const streamMap = new Map(state.incomeStreams.map((s) => [s.id, s.name]));
   const rows: string[][] = [
-    ['Type', 'Date', 'Title / Stream', 'Bucket', 'Category', 'Amount (INR)', 'Formatted'],
+    [
+      'Type',
+      'Date',
+      'Title / Stream',
+      'Bucket',
+      'Category',
+      'Status',
+      'Funding Source',
+      'Credit Due Date',
+      'Amount (INR)',
+      'Formatted',
+    ],
   ];
 
   for (const dep of state.deposits) {
@@ -25,6 +36,9 @@ export function buildTransactionsCsv(state: FinanceState): string {
       dep.note ? `${streamMap.get(dep.streamId) ?? 'Income'} — ${dep.note}` : streamMap.get(dep.streamId) ?? 'Income',
       '50/25/15/10 Split',
       'Take-Home Deposit',
+      'Received',
+      'Bank',
+      '',
       dep.amount.toFixed(2),
       formatINR(dep.amount),
     ]);
@@ -37,6 +51,13 @@ export function buildTransactionsCsv(state: FinanceState): string {
       exp.title,
       exp.bucket === 'needs' ? 'Needs (50%)' : 'Enjoyment (10%)',
       getCategoryMeta(exp.categoryId).label,
+      exp.entryStatus === 'planned' ? 'Planned' : 'Spent',
+      exp.fundingSource === 'credit_card'
+        ? 'Credit Card'
+        : exp.fundingSource === 'emergency_bridge'
+          ? 'Emergency Bridge'
+          : 'Bank/Cash',
+      exp.creditDueDate ?? '',
       (-exp.amount).toFixed(2),
       formatINR(exp.amount),
     ]);

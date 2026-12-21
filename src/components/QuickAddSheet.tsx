@@ -1,13 +1,36 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Delete, Sparkles, X, ArrowDownLeft, ArrowUpRight } from 'lucide-react';
+import {
+  ArrowDownLeft,
+  ArrowUpRight,
+  CreditCard,
+  Delete,
+  Sparkles,
+  Wallet,
+  X,
+} from 'lucide-react';
 import { EXPENSE_CATEGORIES, getCategoryMeta, splitDepositBase } from '../lib/calculator';
-import { formatINR, round2, toLocalDateISO } from '../lib/format';
+import {
+  addDaysISO,
+  formatDateShort,
+  formatINR,
+  round2,
+  toLocalDateISO,
+} from '../lib/format';
 import { parseQuickExpenseInput } from '../lib/parser';
-import { DashboardMetrics, ExpenseBucket, ExpenseCategoryId, IncomeStream } from '../types/finance';
+import {
+  DashboardMetrics,
+  EntryStatus,
+  ExpenseBucket,
+  ExpenseCategoryId,
+  FundingSource,
+  IncomeStream,
+} from '../types/finance';
 
 interface QuickAddSheetProps {
   open: boolean;
   initialMode?: 'expense' | 'income';
+  initialDate?: string;
+  initialFundingSource?: FundingSource;
   onClose: () => void;
   incomeStreams: IncomeStream[];
   metrics: DashboardMetrics;
@@ -17,6 +40,9 @@ interface QuickAddSheetProps {
     categoryId: ExpenseCategoryId;
     bucket: ExpenseBucket;
     date: string;
+    entryStatus: EntryStatus;
+    fundingSource: FundingSource;
+    creditDueDate?: string;
   }) => void;
   onAddIncome: (payload: {
     amount: number;
@@ -31,6 +57,8 @@ const KEYPAD_KEYS = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '.', '0', 'bac
 export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
   open,
   initialMode = 'expense',
+  initialDate,
+  initialFundingSource = 'bank',
   onClose,
   incomeStreams,
   metrics,
@@ -46,7 +74,11 @@ export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
   const [categoryId, setCategoryId] = useState<ExpenseCategoryId>('groceries');
   const [bucket, setBucket] = useState<ExpenseBucket>('needs');
   const [manualBucketLocked, setManualBucketLocked] = useState(false);
-  const [expenseDate, setExpenseDate] = useState(() => toLocalDateISO());
+  const [expenseDate, setExpenseDate] = useState(() => initialDate ?? toLocalDateISO());
+  const [fundingSource, setFundingSource] = useState<FundingSource>('bank');
+  const [creditDueDate, setCreditDueDate] = useState(() =>
+    addDaysISO(toLocalDateISO(), 30)
+  );
 
   // Income state
   const activeStreams = useMemo(
@@ -58,16 +90,22 @@ export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
   const [incomeNote, setIncomeNote] = useState('');
   const [incomeDate, setIncomeDate] = useState(() => toLocalDateISO());
 
+  const todayIso = metrics.todayDate;
+  const yesterdayIso = metrics.yesterdayDate;
+  const tomorrowIso = metrics.tomorrowDate;
+
   useEffect(() => {
     if (open) {
       setMode(initialMode);
-      setExpenseDate(toLocalDateISO());
-      setIncomeDate(toLocalDateISO());
+      setExpenseDate(initialDate ?? todayIso);
+      setIncomeDate(todayIso);
+      setFundingSource(initialFundingSource);
+      setCreditDueDate(addDaysISO(todayIso, 30));
       if (activeStreams.length && !activeStreams.some((s) => s.id === streamId)) {
         setStreamId(activeStreams[0].id);
       }
     }
-  }, [open, initialMode, activeStreams, streamId]);
+  }, [open, initialMode, initialDate, initialFundingSource, todayIso, activeStreams, streamId]);
 
   useEffect(() => {
     if (!open) return;
@@ -87,6 +125,9 @@ export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
     const val = Number(incomeAmountStr);
     return Number.isFinite(val) && val > 0 ? round2(val) : 0;
   }, [incomeAmountStr]);
+
+  const isFutureDate = expenseDate > todayIso;
+  const entryStatus: EntryStatus = isFutureDate ? 'planned' : 'spent';
 
   const handleQuickTextChange = (value: string) => {
     setQuickText(value);
@@ -152,6 +193,9 @@ export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
       categoryId,
       bucket,
       date: expenseDate,
+      entryStatus,
+      fundingSource,
+      creditDueDate: fundingSource !== 'bank' ? creditDueDate : undefined,
     });
     setQuickText('');
     setAmountStr('');
@@ -174,7 +218,6 @@ export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
     onClose();
   };
 
-  // Live preview of 50/25/15/10 + emergency overflow for an incoming deposit
   const incomeSplitPreview = useMemo(() => {
     const base = splitDepositBase(parsedIncomeAmount);
     const gap = metrics.emergencyRemainingGap;
@@ -193,9 +236,13 @@ export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
   if (!open) return null;
 
   const projectedRemaining =
-    bucket === 'needs'
-      ? round2(metrics.remainingDailyNeeds - parsedAmount)
-      : round2(metrics.remainingEnjoyment - parsedAmount);
+    fundingSource === 'bank' && entryStatus === 'spent'
+      ? bucket === 'needs'
+        ? round2(metrics.remainingDailyNeeds - parsedAmount)
+        : round2(metrics.remainingEnjoyment - parsedAmount)
+      : bucket === 'needs'
+        ? metrics.remainingDailyNeeds
+        : metrics.remainingEnjoyment;
 
   return (
     <div
@@ -247,24 +294,59 @@ export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
 
         {mode === 'expense' ? (
           <form onSubmit={handleSubmitExpense} className="space-y-3">
+            {/* Yesterday / Today / Tomorrow Quick Date Pills */}
+            <div className="grid grid-cols-3 gap-1.5">
+              {(
+                [
+                  [yesterdayIso, `Yesterday (${formatDateShort(yesterdayIso)})`],
+                  [todayIso, `Today (${formatDateShort(todayIso)})`],
+                  [tomorrowIso, `Tomorrow (${formatDateShort(tomorrowIso)})`],
+                ] as const
+              ).map(([dIso, label]) => (
+                <button
+                  key={dIso}
+                  type="button"
+                  onClick={() => setExpenseDate(dIso)}
+                  className={`pressable min-h-[38px] rounded-xl px-2 text-[11px] font-semibold ${
+                    expenseDate === dIso
+                      ? dIso === tomorrowIso
+                        ? 'bg-rose-700 text-white'
+                        : 'bg-slate-900 text-white'
+                      : 'bg-slate-100 text-slate-700'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            {isFutureDate && (
+              <div className="rounded-xl bg-rose-50 px-3 py-2 text-[11px] font-medium text-rose-900">
+                Planned for {formatDateShort(expenseDate)} — reserves safely from Tomorrow’s buffer without marking it spent today.
+              </div>
+            )}
+
             {/* Quick-Text Hybrid Input */}
             <div className="rounded-2xl border border-slate-200/80 bg-slate-50 px-3 py-2">
-              <label htmlFor="quick-expense-input" className="mb-1 flex items-center gap-1.5 text-xs font-medium text-slate-500">
+              <label
+                htmlFor="quick-expense-input"
+                className="mb-1 flex items-center gap-1.5 text-xs font-medium text-slate-500"
+              >
                 <Sparkles className="h-3.5 w-3.5 text-blue-600" />
-                Quick text (auto-detects food & bucket)
+                Quick text (auto-detects food, untracked & bucket)
               </label>
               <input
                 id="quick-expense-input"
                 type="text"
                 value={quickText}
                 onChange={(e) => handleQuickTextChange(e.target.value)}
-                placeholder="e.g. 180 coffee, 650 groceries, 420 zomato"
+                placeholder="e.g. 180 coffee, 650 groceries, 200 unknown"
                 className="w-full bg-transparent text-slate-900 placeholder:text-slate-400 focus:outline-none"
               />
             </div>
 
-            {/* Amount Display + Optional Title */}
-            <div className="flex items-center justify-between rounded-2xl border border-slate-200/80 bg-white px-4 py-3">
+            {/* Amount Display */}
+            <div className="flex items-center justify-between rounded-2xl border border-slate-200/80 bg-white px-4 py-2.5">
               <div>
                 <div className="text-xs font-medium text-slate-500">Amount</div>
                 <div className="display-balance text-3xl font-bold text-slate-950">
@@ -273,7 +355,13 @@ export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
               </div>
               <div className="text-right">
                 <div className="text-xs text-slate-500">
-                  {bucket === 'needs' ? 'Needs left after' : 'Enjoyment left after'}
+                  {fundingSource !== 'bank'
+                    ? 'Bank untouched'
+                    : isFutureDate
+                      ? 'Reserved for plan'
+                      : bucket === 'needs'
+                        ? 'Needs left after'
+                        : 'Enjoyment left after'}
                 </div>
                 <div
                   className={`tabular-nums text-sm font-semibold ${
@@ -285,12 +373,83 @@ export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
               </div>
             </div>
 
-            {/* 1-Tap Manual Bucket Toggle (Needs 50% vs Enjoyment 10%) */}
+            {/* Funding Source: Bank/UPI vs Credit Card (₹0 Bank) vs Emergency Bridge */}
+            <div className="space-y-2 rounded-2xl bg-slate-50 p-2.5">
+              <div className="flex items-center justify-between text-[11px] font-medium text-slate-600">
+                <span>Paid From</span>
+                {metrics.isZeroBalanceDrySpell && fundingSource === 'bank' && (
+                  <button
+                    type="button"
+                    onClick={() => setFundingSource('credit_card')}
+                    className="font-semibold text-amber-800 underline"
+                  >
+                    Bank is ₹0 — switch to Credit Card?
+                  </button>
+                )}
+              </div>
+              <div className="grid grid-cols-3 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setFundingSource('bank')}
+                  className={`pressable inline-flex min-h-[38px] items-center justify-center gap-1 rounded-xl text-xs font-semibold ${
+                    fundingSource === 'bank'
+                      ? 'bg-slate-900 text-white'
+                      : 'bg-white text-slate-700 ring-1 ring-slate-200'
+                  }`}
+                >
+                  <Wallet className="h-3.5 w-3.5" /> Bank
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setFundingSource('credit_card')}
+                  className={`pressable inline-flex min-h-[38px] items-center justify-center gap-1 rounded-xl text-xs font-semibold ${
+                    fundingSource === 'credit_card'
+                      ? 'bg-amber-700 text-white'
+                      : 'bg-white text-slate-700 ring-1 ring-slate-200'
+                  }`}
+                >
+                  <CreditCard className="h-3.5 w-3.5" /> Credit Card
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setFundingSource('emergency_bridge')}
+                  className={`pressable inline-flex min-h-[38px] items-center justify-center rounded-xl text-xs font-semibold ${
+                    fundingSource === 'emergency_bridge'
+                      ? 'bg-amber-800 text-white'
+                      : 'bg-white text-slate-700 ring-1 ring-slate-200'
+                  }`}
+                >
+                  Emg. Bridge
+                </button>
+              </div>
+
+              {fundingSource !== 'bank' && (
+                <div className="flex items-center justify-between gap-2 pt-1">
+                  <label
+                    htmlFor="credit-due-date-input"
+                    className="text-[11px] font-medium text-amber-950"
+                  >
+                    {fundingSource === 'credit_card'
+                      ? 'Credit Card Repayment Date'
+                      : 'Bridge Repay Target Date'}
+                  </label>
+                  <input
+                    id="credit-due-date-input"
+                    type="date"
+                    value={creditDueDate}
+                    onChange={(e) => setCreditDueDate(e.target.value)}
+                    className="min-h-[38px] rounded-xl border border-amber-300 bg-white px-2 text-xs text-slate-900"
+                  />
+                </div>
+              )}
+            </div>
+
+            {/* 1-Tap Manual Bucket Toggle */}
             <div className="grid grid-cols-2 gap-2">
               <button
                 type="button"
                 onClick={() => handleToggleBucket('needs')}
-                className={`pressable min-h-[46px] rounded-xl border px-3 py-2 text-left transition-colors ${
+                className={`pressable min-h-[44px] rounded-xl border px-3 py-1.5 text-left transition-colors ${
                   bucket === 'needs'
                     ? 'border-blue-600 bg-blue-50 text-blue-900'
                     : 'border-slate-200 bg-white text-slate-600'
@@ -302,14 +461,14 @@ export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
               <button
                 type="button"
                 onClick={() => handleToggleBucket('enjoyment')}
-                className={`pressable min-h-[46px] rounded-xl border px-3 py-2 text-left transition-colors ${
+                className={`pressable min-h-[44px] rounded-xl border px-3 py-1.5 text-left transition-colors ${
                   bucket === 'enjoyment'
                     ? 'border-rose-600 bg-rose-50 text-rose-900'
                     : 'border-slate-200 bg-white text-slate-600'
                 }`}
               >
                 <div className="text-xs font-semibold">Enjoyment (10%)</div>
-                <div className="text-[11px] opacity-80">Dining out, coffee, fun</div>
+                <div className="text-[11px] opacity-80">Dining out, coffee, untracked</div>
               </button>
             </div>
 
@@ -325,7 +484,9 @@ export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
                     className={`pressable min-h-[36px] rounded-full px-3 py-1 text-xs font-medium ${
                       selected
                         ? 'bg-slate-900 text-white'
-                        : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                        : cat.id === 'untracked'
+                          ? 'bg-amber-50 text-amber-900 ring-1 ring-amber-200'
+                          : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
                     }`}
                   >
                     {cat.shortLabel}
@@ -334,7 +495,7 @@ export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
               })}
             </div>
 
-            {/* Note + Date */}
+            {/* Note + Custom Date */}
             <div className="grid grid-cols-3 gap-2">
               <div className="col-span-2">
                 <label htmlFor="expense-title-input" className="sr-only">
@@ -370,7 +531,7 @@ export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
                   key={inc}
                   type="button"
                   onClick={() => handleBumpAmount(inc)}
-                  className="pressable min-h-[38px] flex-1 rounded-xl bg-slate-100 text-xs font-semibold text-slate-700 hover:bg-slate-200"
+                  className="pressable min-h-[36px] flex-1 rounded-xl bg-slate-100 text-xs font-semibold text-slate-700 hover:bg-slate-200"
                 >
                   +₹{inc}
                 </button>
@@ -385,7 +546,7 @@ export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
                   type="button"
                   onClick={() => handleKeypadPress(k)}
                   aria-label={k === 'back' ? 'Backspace' : `Digit ${k}`}
-                  className="pressable flex min-h-[48px] items-center justify-center rounded-2xl bg-slate-100 text-lg font-semibold text-slate-900 hover:bg-slate-200"
+                  className="pressable flex min-h-[46px] items-center justify-center rounded-2xl bg-slate-100 text-lg font-semibold text-slate-900 hover:bg-slate-200"
                 >
                   {k === 'back' ? <Delete className="h-5 w-5" /> : k}
                 </button>
@@ -397,8 +558,10 @@ export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
               disabled={parsedAmount <= 0}
               className="pressable min-h-[52px] w-full rounded-2xl bg-slate-950 text-base font-semibold text-white shadow-sm disabled:cursor-not-allowed disabled:opacity-40"
             >
-              Save {parsedAmount > 0 ? formatINR(parsedAmount) : 'Expense'} to{' '}
+              {isFutureDate ? 'Plan' : 'Save'}{' '}
+              {parsedAmount > 0 ? formatINR(parsedAmount) : 'Expense'} to{' '}
               {bucket === 'needs' ? 'Needs (50%)' : 'Enjoyment (10%)'}
+              {fundingSource === 'credit_card' ? ' · Credit Card' : ''}
             </button>
           </form>
         ) : (
@@ -449,6 +612,13 @@ export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
                 ))}
               </div>
             </div>
+
+            {metrics.pendingBridgeTotal > 0 && (
+              <div className="rounded-2xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-950">
+                Pending Credit Card / Bridge repayments:{' '}
+                <strong>{formatINR(metrics.pendingBridgeTotal)}</strong> — remember Step 0 on the Allocate tab before spending!
+              </div>
+            )}
 
             <div className="grid grid-cols-3 gap-2">
               <div className="col-span-2">

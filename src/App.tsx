@@ -7,6 +7,7 @@ import { BottomNav, NavTab } from './components/BottomNav';
 import { HomeView } from './components/HomeView';
 import { InvestView } from './components/InvestView';
 import { LedgerView } from './components/LedgerView';
+import { NightlyCheckinSheet } from './components/NightlyCheckinSheet';
 import { QuickAddSheet } from './components/QuickAddSheet';
 import { closeCurrentCycleAndSweep, computeDashboardMetrics } from './lib/calculator';
 import {
@@ -15,7 +16,7 @@ import {
   normalizeStateUuids,
   syncFinanceStateToCloud,
 } from './lib/cloudSync';
-import { generateUuid } from './lib/format';
+import { addDaysISO, generateUuid } from './lib/format';
 import {
   clearPinPasscode,
   hasPinConfigured,
@@ -31,9 +32,12 @@ import {
 } from './lib/storage';
 import { refreshSupabaseClient, supabase as initialSupabase } from './lib/supabase';
 import {
+  BridgeSource,
+  EntryStatus,
   ExpenseBucket,
   ExpenseCategoryId,
   FinanceState,
+  FundingSource,
   InvestmentAsset,
   PaydayChecklistState,
 } from './types/finance';
@@ -61,13 +65,15 @@ export function App() {
   const [activeTab, setActiveTab] = useState<NavTab>('home');
   const [quickAddOpen, setQuickAddOpen] = useState(false);
   const [quickAddMode, setQuickAddMode] = useState<'expense' | 'income'>('expense');
+  const [quickAddDate, setQuickAddDate] = useState<string | undefined>(undefined);
+  const [quickAddFunding, setQuickAddFunding] = useState<FundingSource>('bank');
+  const [nightlyOpen, setNightlyOpen] = useState(false);
   const [isOffline, setIsOffline] = useState(() => !navigator.onLine);
   const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
 
   const cloudHydratedRef = useRef(false);
   const pendingCloudSyncRef = useRef(false);
 
-  // Watch Supabase Auth session changes
   useEffect(() => {
     if (!sbClient) {
       setAuthChecking(false);
@@ -105,7 +111,6 @@ export function App() {
     };
   }, [sbClient]);
 
-  // Reload scoped local state + PIN lock whenever user changes
   useEffect(() => {
     const scope = session?.user?.id ?? 'local';
     setState(loadState(scope));
@@ -115,7 +120,6 @@ export function App() {
     cloudHydratedRef.current = false;
   }, [session?.user?.id]);
 
-  // Hydrate from Supabase Postgres on login
   const performCloudSync = useCallback(
     async (targetState: FinanceState) => {
       if (!sbClient || !session?.user) return;
@@ -154,7 +158,6 @@ export function App() {
           saveState(cloud, userId);
           setSyncStatus('synced');
         } else {
-          // First login: migrate any existing local data cleanly to cloud
           const localSeed = hasSavedState(userId)
             ? loadState(userId)
             : hasSavedState('local')
@@ -180,7 +183,6 @@ export function App() {
     };
   }, [sbClient, session?.user]);
 
-  // Persist locally on every edit & debounce cloud sync
   useEffect(() => {
     saveState(state, storageScope);
 
@@ -192,7 +194,6 @@ export function App() {
     return () => window.clearTimeout(timer);
   }, [state, storageScope, sbClient, session?.user, performCloudSync]);
 
-  // Online/offline + PWA install prompt
   useEffect(() => {
     const handleOnline = () => {
       setIsOffline(false);
@@ -221,8 +222,14 @@ export function App() {
 
   const metrics = useMemo(() => computeDashboardMetrics(state), [state]);
 
-  const openQuickAdd = (mode: 'expense' | 'income' = 'expense') => {
+  const openQuickAdd = (
+    mode: 'expense' | 'income' = 'expense',
+    dateStr?: string,
+    funding: FundingSource = 'bank'
+  ) => {
     setQuickAddMode(mode);
+    setQuickAddDate(dateStr);
+    setQuickAddFunding(funding);
     setQuickAddOpen(true);
   };
 
@@ -247,22 +254,58 @@ export function App() {
     categoryId: ExpenseCategoryId;
     bucket: ExpenseBucket;
     date: string;
+    entryStatus?: EntryStatus;
+    fundingSource?: FundingSource;
+    creditDueDate?: string;
   }) => {
-    setState((prev) => ({
-      ...prev,
-      expenses: [
-        {
-          id: generateUuid(),
-          amount: payload.amount,
-          title: payload.title,
-          categoryId: payload.categoryId,
-          bucket: payload.bucket,
-          date: payload.date,
-          createdAt: new Date().toISOString(),
-        },
-        ...prev.expenses,
-      ],
-    }));
+    const expId = generateUuid();
+    const nowIso = new Date().toISOString();
+    const funding = payload.fundingSource ?? 'bank';
+    const status = payload.entryStatus ?? 'spent';
+
+    setState((prev) => {
+      const nextBridges =
+        funding === 'credit_card' && status === 'spent'
+          ? [
+              {
+                id: generateUuid(),
+                source: 'credit_card' as BridgeSource,
+                label: payload.title,
+                amount: payload.amount,
+                borrowedDate: payload.date,
+                dueDate: payload.creditDueDate || addDaysISO(payload.date, 30),
+                repaid: false,
+                expenseId: expId,
+                createdAt: nowIso,
+              },
+              ...(prev.bridges ?? []),
+            ]
+          : prev.bridges ?? [];
+
+      return {
+        ...prev,
+        expenses: [
+          {
+            id: expId,
+            amount: payload.amount,
+            title: payload.title,
+            categoryId: payload.categoryId,
+            bucket: payload.bucket,
+            date: payload.date,
+            entryStatus: status,
+            fundingSource: funding,
+            creditDueDate: payload.creditDueDate,
+            createdAt: nowIso,
+          },
+          ...prev.expenses,
+        ],
+        bridges: nextBridges,
+        noSpendDates:
+          status === 'spent'
+            ? (prev.noSpendDates ?? []).filter((d) => d !== payload.date)
+            : prev.noSpendDates ?? [],
+      };
+    });
   };
 
   const handleAddIncome = (payload: {
@@ -302,10 +345,42 @@ export function App() {
     }));
   };
 
+  const handleConfirmPlannedExpense = (expenseId: string) => {
+    setState((prev) => {
+      const target = prev.expenses.find((e) => e.id === expenseId);
+      const nowIso = new Date().toISOString();
+      const extraBridge =
+        target && target.fundingSource === 'credit_card'
+          ? [
+              {
+                id: generateUuid(),
+                source: 'credit_card' as BridgeSource,
+                label: target.title,
+                amount: target.amount,
+                borrowedDate: target.date,
+                dueDate: target.creditDueDate || addDaysISO(target.date, 30),
+                repaid: false,
+                expenseId: target.id,
+                createdAt: nowIso,
+              },
+            ]
+          : [];
+
+      return {
+        ...prev,
+        expenses: prev.expenses.map((e) =>
+          e.id === expenseId ? { ...e, entryStatus: 'spent' } : e
+        ),
+        bridges: [...extraBridge, ...(prev.bridges ?? [])],
+      };
+    });
+  };
+
   const handleDeleteExpense = (expenseId: string) => {
     setState((prev) => ({
       ...prev,
       expenses: prev.expenses.filter((e) => e.id !== expenseId),
+      bridges: (prev.bridges ?? []).filter((b) => b.expenseId !== expenseId),
     }));
   };
 
@@ -333,6 +408,78 @@ export function App() {
             }
           : d
       ),
+    }));
+  };
+
+  const handleToggleNoSpendDate = (dateStr: string) => {
+    setState((prev) => {
+      const current = prev.noSpendDates ?? [];
+      const exists = current.includes(dateStr);
+      return {
+        ...prev,
+        noSpendDates: exists ? current.filter((d) => d !== dateStr) : [...current, dateStr],
+      };
+    });
+  };
+
+  const handleCompleteCheckin = (reconciledActualBalance?: number, leakDetected?: number) => {
+    setState((prev) => ({
+      ...prev,
+      dailyCheckins: {
+        ...(prev.dailyCheckins ?? {}),
+        [metrics.todayDate]: {
+          completedAt: new Date().toISOString(),
+          reconciledActualBalance,
+          leakDetected,
+        },
+      },
+    }));
+  };
+
+  const handleAddBridge = (payload: {
+    source: BridgeSource;
+    label: string;
+    amount: number;
+    borrowedDate: string;
+    dueDate: string;
+  }) => {
+    setState((prev) => ({
+      ...prev,
+      bridges: [
+        {
+          id: generateUuid(),
+          source: payload.source,
+          label: payload.label,
+          amount: payload.amount,
+          borrowedDate: payload.borrowedDate,
+          dueDate: payload.dueDate,
+          repaid: false,
+          createdAt: new Date().toISOString(),
+        },
+        ...(prev.bridges ?? []),
+      ],
+    }));
+  };
+
+  const handleToggleBridgeRepaid = (bridgeId: string) => {
+    setState((prev) => ({
+      ...prev,
+      bridges: (prev.bridges ?? []).map((b) =>
+        b.id === bridgeId
+          ? {
+              ...b,
+              repaid: !b.repaid,
+              repaidAt: !b.repaid ? new Date().toISOString() : undefined,
+            }
+          : b
+      ),
+    }));
+  };
+
+  const handleDeleteBridge = (bridgeId: string) => {
+    setState((prev) => ({
+      ...prev,
+      bridges: (prev.bridges ?? []).filter((b) => b.id !== bridgeId),
     }));
   };
 
@@ -467,7 +614,6 @@ export function App() {
     );
   }
 
-  // Protected route gate: if Supabase is configured, require authenticated session!
   if (sbClient && !session) {
     return (
       <AuthGate
@@ -477,7 +623,6 @@ export function App() {
     );
   }
 
-  // If Supabase env vars are missing on a fresh deploy, allow setup OR explicit local mode
   if (!sbClient && !bypassAuthLocal) {
     return (
       <AuthGate
@@ -488,7 +633,6 @@ export function App() {
     );
   }
 
-  // Optional 4-digit Quick-Lock PIN screen
   if (pinEnabled && !pinUnlocked) {
     return (
       <PinLockScreen
@@ -582,9 +726,14 @@ export function App() {
             metrics={metrics}
             onNavigate={setActiveTab}
             onOpenQuickAdd={openQuickAdd}
+            onOpenNightlyCheckin={() => setNightlyOpen(true)}
             onLoadDemo={() => setState(createSampleDemoState())}
             onToggleBillPaid={handleToggleBillPaid}
             onToggleExpenseBucket={handleToggleExpenseBucket}
+            onConfirmPlannedExpense={handleConfirmPlannedExpense}
+            onDeleteExpense={handleDeleteExpense}
+            onToggleNoSpendDate={handleToggleNoSpendDate}
+            onMarkBridgeRepaid={handleToggleBridgeRepaid}
             onUpdateTargetEndDate={handleUpdateTargetEndDate}
           />
         )}
@@ -595,6 +744,7 @@ export function App() {
             metrics={metrics}
             onOpenAddIncome={() => openQuickAdd('income')}
             onToggleChecklistStep={handleToggleChecklistStep}
+            onToggleBridgeRepaid={handleToggleBridgeRepaid}
             onDeleteDeposit={handleDeleteDeposit}
             onAddIncomeStream={handleAddIncomeStream}
             onUpdateEmergencyConfig={handleUpdateEmergencyConfig}
@@ -631,8 +781,12 @@ export function App() {
             }}
             onLockNow={() => setPinUnlocked(false)}
             onToggleExpenseBucket={handleToggleExpenseBucket}
+            onConfirmPlannedExpense={handleConfirmPlannedExpense}
             onDeleteExpense={handleDeleteExpense}
             onDeleteDeposit={handleDeleteDeposit}
+            onAddBridge={handleAddBridge}
+            onToggleBridgeRepaid={handleToggleBridgeRepaid}
+            onDeleteBridge={handleDeleteBridge}
             onAddFixedBill={handleAddFixedBill}
             onToggleBillPaid={handleToggleBillPaid}
             onDeleteBill={handleDeleteBill}
@@ -648,18 +802,39 @@ export function App() {
       <BottomNav
         activeTab={activeTab}
         onSelectTab={setActiveTab}
-        onOpenQuickAdd={() => openQuickAdd('expense')}
+        onOpenQuickAdd={() => openQuickAdd('expense', metrics.todayDate)}
       />
 
       {/* Hybrid Expense + Income Quick-Add Bottom Sheet */}
       <QuickAddSheet
         open={quickAddOpen}
         initialMode={quickAddMode}
+        initialDate={quickAddDate}
+        initialFundingSource={quickAddFunding}
         onClose={() => setQuickAddOpen(false)}
         incomeStreams={state.incomeStreams}
         metrics={metrics}
         onAddExpense={handleAddExpense}
         onAddIncome={handleAddIncome}
+      />
+
+      {/* Nightly Bedtime Check-In & Balance Reconciliation Sheet */}
+      <NightlyCheckinSheet
+        open={nightlyOpen}
+        onClose={() => setNightlyOpen(false)}
+        metrics={metrics}
+        isTodayNoSpend={(state.noSpendDates ?? []).includes(metrics.todayDate)}
+        alreadyCheckedIn={Boolean(state.dailyCheckins?.[metrics.todayDate])}
+        onToggleNoSpendToday={() => handleToggleNoSpendDate(metrics.todayDate)}
+        onOpenQuickAddForDate={(dateStr) => openQuickAdd('expense', dateStr)}
+        onLogUntrackedLeak={(payload) =>
+          handleAddExpense({
+            ...payload,
+            entryStatus: 'spent',
+            fundingSource: 'bank',
+          })
+        }
+        onCompleteCheckin={handleCompleteCheckin}
       />
     </div>
   );

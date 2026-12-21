@@ -62,7 +62,7 @@ describe('RupeeFlow Mobile PWA UI & Auth Gate', () => {
     fireEvent.click(continueBtn);
 
     expect(screen.getByText('RupeeFlow')).toBeInTheDocument();
-    expect(screen.getByText('Start with your first deposit')).toBeInTheDocument();
+    expect(screen.getByText(/Start with your first deposit/i)).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: /Preview Sample Month/i }));
     expect(screen.getByText(/Weekly groceries & produce/i)).toBeInTheDocument();
@@ -106,5 +106,31 @@ describe('RupeeFlow Mobile PWA UI & Auth Gate', () => {
     const privacyBtn = screen.getByRole('button', { name: /Hide balances for privacy/i });
     fireEvent.click(privacyBtn);
     expect(privacyBtn).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  it('supports 3-Day Strip (Yesterday/Today/Tomorrow) and Nightly Check-In balance reconciliation', async () => {
+    vi.spyOn(supabaseMod, 'supabase', 'get').mockReturnValue(null);
+
+    render(<App />);
+    fireEvent.click(
+      await screen.findByRole('button', { name: /Continue Offline on This Device Only/i })
+    );
+    fireEvent.click(screen.getByRole('button', { name: /Preview Sample Month/i }));
+
+    // Switch to Yesterday & Tomorrow on 3-Day Strip
+    fireEvent.click(screen.getByRole('button', { name: /Yesterday/i }));
+    expect(screen.getByText(/Home tiffin lunch/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Tomorrow/i }));
+    expect(screen.getByText(/Fresh milk & veggies tomorrow/i)).toBeInTheDocument();
+
+    // Open Nightly Check-In and reconcile a missing balance leak
+    fireEvent.click(screen.getByRole('button', { name: /Nightly Check-In/i }));
+    const actualInput = screen.getByLabelText(/Optional Bank \/ Cash Check/i);
+    fireEvent.change(actualInput, { target: { value: '100' } });
+
+    const logLeakBtn = await screen.findByRole('button', { name: /Log .* as Untracked/i });
+    fireEvent.click(logLeakBtn);
+    expect(screen.getByText(/Logged .* as Untracked Spend for today/i)).toBeInTheDocument();
   });
 });

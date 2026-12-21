@@ -2,12 +2,16 @@ import { SupabaseClient } from '@supabase/supabase-js';
 import { ensureUuid } from './format';
 import { createDefaultState } from './storage';
 import {
+  BridgeSource,
   ClosedCycleRecord,
+  CreditBridge,
+  EntryStatus,
   ExpenseBucket,
   ExpenseCategoryId,
-  FinanceState,
-  IncomeDeposit,
   ExpenseEntry,
+  FinanceState,
+  FundingSource,
+  IncomeDeposit,
 } from '../types/finance';
 
 interface ProfileRow {
@@ -25,6 +29,8 @@ interface ProfileRow {
   investment_assets: FinanceState['investmentAssets'];
   investment_transfers: FinanceState['investmentTransfers'];
   fixed_bills: FinanceState['fixedBills'];
+  no_spend_dates?: string[];
+  daily_checkins?: FinanceState['dailyCheckins'];
 }
 
 interface DepositRow {
@@ -48,6 +54,23 @@ interface ExpenseRow {
   category_id: ExpenseCategoryId;
   bucket: ExpenseBucket;
   expense_date: string;
+  entry_status?: EntryStatus;
+  funding_source?: FundingSource;
+  credit_due_date?: string | null;
+  created_at: string;
+}
+
+interface BridgeRow {
+  id: string;
+  user_id: string;
+  source: BridgeSource;
+  label: string;
+  amount: number;
+  borrowed_date: string;
+  due_date: string;
+  repaid: boolean;
+  repaid_at?: string | null;
+  expense_id?: string | null;
   created_at: string;
 }
 
@@ -71,6 +94,11 @@ export function normalizeStateUuids(state: FinanceState): FinanceState {
     ...state,
     deposits: state.deposits.map((d) => ({ ...d, id: ensureUuid(d.id) })),
     expenses: state.expenses.map((e) => ({ ...e, id: ensureUuid(e.id) })),
+    bridges: (state.bridges ?? []).map((b) => ({
+      ...b,
+      id: ensureUuid(b.id),
+      expenseId: b.expenseId ? ensureUuid(b.expenseId) : undefined,
+    })),
     closedCycles: state.closedCycles.map((c) => ({
       ...c,
       archivedDetails: c.archivedDetails
@@ -87,7 +115,7 @@ export async function fetchCloudFinanceState(
   client: SupabaseClient,
   userId: string
 ): Promise<FinanceState | null> {
-  const [profileRes, depositsRes, expensesRes, closedRes] = await Promise.all([
+  const [profileRes, depositsRes, expensesRes, bridgesRes, closedRes] = await Promise.all([
     client
       .from('rupeeflow_profiles')
       .select('*')
@@ -106,6 +134,12 @@ export async function fetchCloudFinanceState(
       .order('expense_date', { ascending: false })
       .returns<ExpenseRow[]>(),
     client
+      .from('rupeeflow_bridges')
+      .select('*')
+      .eq('user_id', userId)
+      .order('due_date', { ascending: true })
+      .returns<BridgeRow[]>(),
+    client
       .from('rupeeflow_closed_cycles')
       .select('*')
       .eq('user_id', userId)
@@ -116,6 +150,7 @@ export async function fetchCloudFinanceState(
   if (profileRes.error) throw profileRes.error;
   if (depositsRes.error) throw depositsRes.error;
   if (expensesRes.error) throw expensesRes.error;
+  if (bridgesRes.error) throw bridgesRes.error;
   if (closedRes.error) throw closedRes.error;
 
   const profile = profileRes.data;
@@ -146,8 +181,24 @@ export async function fetchCloudFinanceState(
     categoryId: row.category_id,
     bucket: row.bucket,
     date: row.expense_date,
+    entryStatus: row.entry_status ?? 'spent',
+    fundingSource: row.funding_source ?? 'bank',
+    creditDueDate: row.credit_due_date ?? undefined,
     createdAt: row.created_at,
   });
+
+  const bridges: CreditBridge[] = (bridgesRes.data ?? []).map((row) => ({
+    id: row.id,
+    source: row.source,
+    label: row.label,
+    amount: Number(row.amount),
+    borrowedDate: row.borrowed_date,
+    dueDate: row.due_date,
+    repaid: Boolean(row.repaid),
+    repaidAt: row.repaid_at ?? undefined,
+    expenseId: row.expense_id ?? undefined,
+    createdAt: row.created_at,
+  }));
 
   const allDeposits = depositsRes.data ?? [];
   const allExpenses = expensesRes.data ?? [];
@@ -187,6 +238,9 @@ export async function fetchCloudFinanceState(
     deposits: activeDeposits,
     fixedBills: Array.isArray(profile.fixed_bills) ? profile.fixed_bills : [],
     expenses: activeExpenses,
+    bridges,
+    noSpendDates: Array.isArray(profile.no_spend_dates) ? profile.no_spend_dates : [],
+    dailyCheckins: profile.daily_checkins ?? {},
     investmentAssets:
       Array.isArray(profile.investment_assets) && profile.investment_assets.length
         ? profile.investment_assets
@@ -230,6 +284,8 @@ export async function syncFinanceStateToCloud(
     investment_assets: state.investmentAssets,
     investment_transfers: state.investmentTransfers,
     fixed_bills: state.fixedBills,
+    no_spend_dates: state.noSpendDates ?? [],
+    daily_checkins: state.dailyCheckins ?? {},
   };
 
   const { error: profileError } = await client
@@ -237,7 +293,6 @@ export async function syncFinanceStateToCloud(
     .upsert(profilePayload, { onConflict: 'user_id' });
   if (profileError) throw profileError;
 
-  // Gather active + archived rows so historical daily logs persist permanently
   const depositRows: Array<Omit<DepositRow, 'user_id'> & { user_id: string }> = [
     ...state.deposits.map((d) => ({
       id: d.id,
@@ -275,6 +330,9 @@ export async function syncFinanceStateToCloud(
       category_id: e.categoryId,
       bucket: e.bucket,
       expense_date: e.date,
+      entry_status: e.entryStatus ?? 'spent',
+      funding_source: e.fundingSource ?? 'bank',
+      credit_due_date: e.creditDueDate ?? null,
       created_at: e.createdAt,
     })),
     ...state.closedCycles.flatMap((cycle) =>
@@ -287,6 +345,9 @@ export async function syncFinanceStateToCloud(
         category_id: e.categoryId,
         bucket: e.bucket,
         expense_date: e.date,
+        entry_status: e.entryStatus ?? 'spent',
+        funding_source: e.fundingSource ?? 'bank',
+        credit_due_date: e.creditDueDate ?? null,
         created_at: e.createdAt,
       }))
     ),
@@ -303,6 +364,26 @@ export async function syncFinanceStateToCloud(
     const { error } = await client
       .from('rupeeflow_expenses')
       .upsert(expenseRows, { onConflict: 'id' });
+    if (error) throw error;
+  }
+
+  if ((state.bridges ?? []).length > 0) {
+    const bridgeRows: BridgeRow[] = state.bridges.map((b) => ({
+      id: b.id,
+      user_id: userId,
+      source: b.source,
+      label: b.label,
+      amount: b.amount,
+      borrowed_date: b.borrowedDate,
+      due_date: b.dueDate,
+      repaid: b.repaid,
+      repaid_at: b.repaidAt ?? null,
+      expense_id: b.expenseId ?? null,
+      created_at: b.createdAt,
+    }));
+    const { error } = await client
+      .from('rupeeflow_bridges')
+      .upsert(bridgeRows, { onConflict: 'id' });
     if (error) throw error;
   }
 
@@ -327,8 +408,8 @@ export async function syncFinanceStateToCloud(
     if (error) throw error;
   }
 
-  // Reconcile deletions inside ONLY the active cycle so deleted entries don't linger
-  const [existingDepIdsRes, existingExpIdsRes] = await Promise.all([
+  // Reconcile deletions inside active cycle + bridges
+  const [existingDepIdsRes, existingExpIdsRes, existingBridgeIdsRes] = await Promise.all([
     client
       .from('rupeeflow_deposits')
       .select('id')
@@ -339,6 +420,7 @@ export async function syncFinanceStateToCloud(
       .select('id')
       .eq('user_id', userId)
       .eq('cycle_id', state.cycle.id),
+    client.from('rupeeflow_bridges').select('id').eq('user_id', userId),
   ]);
 
   if (!existingDepIdsRes.error && existingDepIdsRes.data) {
@@ -368,6 +450,20 @@ export async function syncFinanceStateToCloud(
         .in('id', deleteExps);
     }
   }
+
+  if (!existingBridgeIdsRes.error && existingBridgeIdsRes.data) {
+    const keepBridges = new Set((state.bridges ?? []).map((b) => b.id));
+    const deleteBridges = existingBridgeIdsRes.data
+      .map((r) => r.id as string)
+      .filter((id) => !keepBridges.has(id));
+    if (deleteBridges.length > 0) {
+      await client
+        .from('rupeeflow_bridges')
+        .delete()
+        .eq('user_id', userId)
+        .in('id', deleteBridges);
+    }
+  }
 }
 
 export async function clearAllCloudData(
@@ -377,6 +473,7 @@ export async function clearAllCloudData(
   await Promise.all([
     client.from('rupeeflow_deposits').delete().eq('user_id', userId),
     client.from('rupeeflow_expenses').delete().eq('user_id', userId),
+    client.from('rupeeflow_bridges').delete().eq('user_id', userId),
     client.from('rupeeflow_closed_cycles').delete().eq('user_id', userId),
     client.from('rupeeflow_profiles').delete().eq('user_id', userId),
   ]);

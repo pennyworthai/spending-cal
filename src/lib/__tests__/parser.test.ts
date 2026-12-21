@@ -23,6 +23,13 @@ describe('parseQuickExpenseInput', () => {
       categoryId: 'dining_out',
       bucket: 'enjoyment',
     });
+
+    expect(parseQuickExpenseInput('200 unknown')).toEqual({
+      amount: 200,
+      title: 'Unknown',
+      categoryId: 'untracked',
+      bucket: 'enjoyment',
+    });
   });
 
   it('parses groceries, tiffin meals, and transit into Needs (50%) by default', () => {

@@ -23,6 +23,7 @@ interface AllocateViewProps {
   metrics: DashboardMetrics;
   onOpenAddIncome: () => void;
   onToggleChecklistStep: (depositId: string, step: keyof PaydayChecklistState) => void;
+  onToggleBridgeRepaid: (bridgeId: string) => void;
   onDeleteDeposit: (depositId: string) => void;
   onAddIncomeStream: (name: string) => void;
   onUpdateEmergencyConfig: (patch: { startingBalance?: number; monthlyNeedsBaseline?: number }) => void;
@@ -33,6 +34,7 @@ export const AllocateView: React.FC<AllocateViewProps> = ({
   metrics,
   onOpenAddIncome,
   onToggleChecklistStep,
+  onToggleBridgeRepaid,
   onDeleteDeposit,
   onAddIncomeStream,
   onUpdateEmergencyConfig,
@@ -323,6 +325,71 @@ export const AllocateView: React.FC<AllocateViewProps> = ({
                     <Trash2 className="h-3.5 w-3.5" /> Remove
                   </button>
                 </div>
+
+                {/* Step 0: Repay Credit Card / Borrowed Bridges First */}
+                {metrics.pendingBridges.length > 0 && (
+                  <div className="rounded-2xl border border-amber-300 bg-amber-50 p-3">
+                    <div className="flex items-center justify-between text-xs font-semibold text-amber-950">
+                      <span>Step 0 · Repay Credit Card / Bridge First</span>
+                      <span>
+                        <MoneyText amount={metrics.pendingBridgeTotal} privacyBlur={privacy} />
+                      </span>
+                    </div>
+                    <div className="mt-2 space-y-1.5">
+                      {metrics.pendingBridges.map((bridge) => (
+                        <div
+                          key={bridge.id}
+                          className="flex items-center justify-between rounded-xl bg-white px-2.5 py-1.5 text-xs"
+                        >
+                          <div className="min-w-0 pr-2">
+                            <div className="truncate font-medium text-slate-900">{bridge.label}</div>
+                            <div className="text-[11px] text-amber-800">
+                              Due {formatDateShort(bridge.dueDate)}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => onToggleBridgeRepaid(bridge.id)}
+                            className="pressable shrink-0 rounded-lg bg-emerald-700 px-2.5 py-1 text-[11px] font-semibold text-white"
+                          >
+                            Mark Repaid
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Step 0: Repay Pending Credit Card / Emergency Bridges First */}
+                {metrics.pendingBridges.length > 0 && (
+                  <div className="rounded-2xl border border-amber-300 bg-amber-50 p-3">
+                    <div className="flex items-center justify-between text-xs font-semibold text-amber-950">
+                      <span>Step 0 · Repay Credit Card / Bridge First</span>
+                      <span>
+                        <MoneyText amount={metrics.pendingBridgeTotal} privacyBlur={privacy} />
+                      </span>
+                    </div>
+                    <div className="mt-2 space-y-1.5">
+                      {metrics.pendingBridges.map((bridge) => (
+                        <div
+                          key={bridge.id}
+                          className="flex items-center justify-between rounded-xl bg-white/90 px-2.5 py-1.5 text-xs"
+                        >
+                          <span className="truncate pr-2 text-slate-800">
+                            {bridge.label} (Due {formatDateShort(bridge.dueDate)})
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => onToggleBridgeRepaid(bridge.id)}
+                            className="pressable shrink-0 rounded-lg bg-emerald-700 px-2.5 py-1 text-[11px] font-semibold text-white"
+                          >
+                            Mark Repaid
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
 
                 {/* Step 1: 25% (+ Overflow) Investment */}
                 <div className="rounded-2xl border border-emerald-200/80 bg-emerald-50/60 p-3">

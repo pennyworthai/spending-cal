@@ -1,14 +1,15 @@
 import {
   AssetAllocationDetail,
+  CategoryMeta,
+  CategorySpendSummary,
   ClosedCycleRecord,
   ComputedDepositAllocation,
   DashboardMetrics,
   ExpenseCategoryId,
-  CategoryMeta,
   FinanceState,
   StreamSummary,
 } from '../types/finance';
-import { daysBetweenInclusive, round2, toLocalDateISO } from './format';
+import { addDaysISO, daysBetweenInclusive, round2, toLocalDateISO } from './format';
 
 export const RULE_WEIGHTS = {
   needs: 0.5,
@@ -16,6 +17,8 @@ export const RULE_WEIGHTS = {
   emergency: 0.15,
   enjoyment: 0.1,
 } as const;
+
+export const MICRO_SPEND_THRESHOLD = 250;
 
 export const EXPENSE_CATEGORIES: CategoryMeta[] = [
   {
@@ -206,6 +209,13 @@ export const EXPENSE_CATEGORIES: CategoryMeta[] = [
     ],
   },
   {
+    id: 'untracked',
+    label: 'Untracked / Mystery',
+    shortLabel: 'Untracked',
+    defaultBucket: 'enjoyment',
+    keywords: ['unknown', 'forgot', 'mystery', 'missing', 'leak', 'untracked', 'unaccounted'],
+  },
+  {
     id: 'other',
     label: 'Other Expense',
     shortLabel: 'Other',
@@ -296,19 +306,80 @@ export function computeDashboardMetrics(
   );
   const fixedBillsUnpaid = round2(fixedBillsTotal - fixedBillsPaid);
 
-  // Day-to-day expenses
+  // Separate actual spent vs. future planned, and bank cash vs. credit/bridge
+  const spentExpenses = state.expenses.filter((e) => (e.entryStatus ?? 'spent') === 'spent');
+  const plannedExpenses = state.expenses.filter((e) => (e.entryStatus ?? 'spent') === 'planned');
+
   const dailyNeedsSpent = round2(
-    state.expenses.filter((e) => e.bucket === 'needs').reduce((sum, e) => sum + Math.max(0, e.amount), 0)
+    spentExpenses.filter((e) => e.bucket === 'needs').reduce((s, e) => s + Math.max(0, e.amount), 0)
   );
   const enjoymentSpent = round2(
-    state.expenses.filter((e) => e.bucket === 'enjoyment').reduce((sum, e) => sum + Math.max(0, e.amount), 0)
+    spentExpenses.filter((e) => e.bucket === 'enjoyment').reduce((s, e) => s + Math.max(0, e.amount), 0)
   );
 
-  const remainingDailyNeeds = round2(allocatedNeeds - fixedBillsTotal - dailyNeedsSpent);
+  // Only bank-funded spends deduct from bank pool; credit card / emergency bridge keeps bank at ₹0
+  const bankNeedsSpent = round2(
+    spentExpenses
+      .filter((e) => e.bucket === 'needs' && (e.fundingSource ?? 'bank') === 'bank')
+      .reduce((s, e) => s + Math.max(0, e.amount), 0)
+  );
+  const bankEnjoymentSpent = round2(
+    spentExpenses
+      .filter((e) => e.bucket === 'enjoyment' && (e.fundingSource ?? 'bank') === 'bank')
+      .reduce((s, e) => s + Math.max(0, e.amount), 0)
+  );
+
+  const remainingDailyNeeds = round2(allocatedNeeds - fixedBillsTotal - bankNeedsSpent);
   const needsOverspend = remainingDailyNeeds < 0 ? round2(Math.abs(remainingDailyNeeds)) : 0;
 
-  const remainingEnjoyment = round2(allocatedEnjoyment - enjoymentSpent);
+  const remainingEnjoyment = round2(allocatedEnjoyment - bankEnjoymentSpent);
   const enjoymentOverspend = remainingEnjoyment < 0 ? round2(Math.abs(remainingEnjoyment)) : 0;
+
+  const bankAvailableTotal = round2(Math.max(0, remainingDailyNeeds) + Math.max(0, remainingEnjoyment));
+  const isZeroBalanceDrySpell = bankAvailableTotal <= 0;
+
+  // Bridges & Credit Card Liability Tracking
+  const pendingBridges = [...(state.bridges ?? [])]
+    .filter((b) => !b.repaid)
+    .sort((a, b) => a.dueDate.localeCompare(b.dueDate));
+  const pendingBridgeTotal = round2(pendingBridges.reduce((s, b) => s + Math.max(0, b.amount), 0));
+  const pendingCreditCardTotal = round2(
+    pendingBridges
+      .filter((b) => b.source === 'credit_card')
+      .reduce((s, b) => s + Math.max(0, b.amount), 0)
+  );
+  const earliestDueBridge = pendingBridges[0];
+
+  // Yesterday / Today / Tomorrow Dates & Totals
+  const todayDate = todayStr;
+  const yesterdayDate = addDaysISO(todayStr, -1);
+  const tomorrowDate = addDaysISO(todayStr, 1);
+
+  const yesterdaySpent = round2(
+    spentExpenses
+      .filter((e) => e.date === yesterdayDate)
+      .reduce((s, e) => s + Math.max(0, e.amount), 0)
+  );
+  const todaySpent = round2(
+    spentExpenses
+      .filter((e) => e.date === todayDate)
+      .reduce((s, e) => s + Math.max(0, e.amount), 0)
+  );
+  const tomorrowPlanned = round2(
+    plannedExpenses
+      .filter((e) => e.date === tomorrowDate)
+      .reduce((s, e) => s + Math.max(0, e.amount), 0)
+  );
+  const tomorrowPlannedNeeds = round2(
+    plannedExpenses
+      .filter((e) => e.bucket === 'needs')
+      .reduce((s, e) => s + Math.max(0, e.amount), 0)
+  );
+  const tomorrowPlannedEnjoyment = round2(
+    plannedExpenses
+      .filter((e) => e.bucket === 'enjoyment')
+      .reduce((s, e) => s + Math.max(0, e.amount), 0)
+  );
 
   // Cycle pacing & Daily Safe-to-Spend
   const totalCycleDays = daysBetweenInclusive(state.cycle.startDate, state.cycle.targetEndDate);
@@ -322,6 +393,58 @@ export function computeDashboardMetrics(
   const dailySafeNeeds = round2(Math.max(0, remainingDailyNeeds) / daysRemaining);
   const dailySafeEnjoyment = round2(Math.max(0, remainingEnjoyment) / daysRemaining);
   const dailySafeTotal = round2(dailySafeNeeds + dailySafeEnjoyment);
+
+  const safeNeedsAfterTomorrow = Math.max(0, round2(remainingDailyNeeds - tomorrowPlannedNeeds));
+  const safeEnjoyAfterTomorrow = Math.max(0, round2(remainingEnjoyment - tomorrowPlannedEnjoyment));
+  const dailySafeAfterTomorrow = round2(
+    (safeNeedsAfterTomorrow + safeEnjoyAfterTomorrow) / daysRemaining
+  );
+
+  // "Where Your Money Went" & Leakage Analytics (includes Bank + Credit Card spends)
+  const totalTrackedSpent = round2(
+    spentExpenses.reduce((s, e) => s + Math.max(0, e.amount), 0)
+  );
+  const categoryTotals = new Map<ExpenseCategoryId, number>();
+  let untrackedTotal = 0;
+  let microSpendsTotal = 0;
+  let microSpendsCount = 0;
+  let trackedNeedsNonLeak = 0;
+  let trackedEnjoyNonLeak = 0;
+
+  for (const exp of spentExpenses) {
+    const amt = Math.max(0, exp.amount);
+    categoryTotals.set(exp.categoryId, round2((categoryTotals.get(exp.categoryId) ?? 0) + amt));
+    if (exp.categoryId === 'untracked') {
+      untrackedTotal = round2(untrackedTotal + amt);
+    } else if (exp.bucket === 'needs') {
+      trackedNeedsNonLeak = round2(trackedNeedsNonLeak + amt);
+    } else {
+      trackedEnjoyNonLeak = round2(trackedEnjoyNonLeak + amt);
+    }
+
+    if (amt > 0 && amt <= MICRO_SPEND_THRESHOLD) {
+      microSpendsTotal = round2(microSpendsTotal + amt);
+      microSpendsCount += 1;
+    }
+  }
+
+  const categoryBreakdown: CategorySpendSummary[] = Array.from(categoryTotals.entries())
+    .map(([categoryId, amount]) => {
+      const meta = getCategoryMeta(categoryId);
+      return {
+        categoryId,
+        label: meta.label,
+        amount,
+        sharePercent: totalTrackedSpent > 0 ? round2((amount / totalTrackedSpent) * 100) : 0,
+        bucket: meta.defaultBucket,
+      };
+    })
+    .sort((a, b) => b.amount - a.amount);
+
+  const untrackedPercent =
+    totalTrackedSpent > 0 ? round2((untrackedTotal / totalTrackedSpent) * 100) : 0;
+
+  const noSpendCount = (state.noSpendDates ?? []).length;
 
   // Emergency Fund Status
   const emergencyCurrentBalance = runningEmergency;
@@ -353,7 +476,7 @@ export function computeDashboardMetrics(
       };
     });
 
-  // Investment Asset Sub-Allocations (25% -> up to 40% post-overflow)
+  // Investment Asset Sub-Allocations
   const assetSplitSumPercent = round2(
     state.investmentAssets.reduce((sum, asset) => sum + Math.max(0, asset.percent), 0)
   );
@@ -388,7 +511,7 @@ export function computeDashboardMetrics(
         )
       : 12;
 
-  // Cycle-end sweep preview
+  // Cycle-end sweep preview (never sweeps below zero)
   const leftoverNeeds = Math.max(0, remainingDailyNeeds);
   const leftoverEnjoyment = Math.max(0, remainingEnjoyment);
   const totalSweepable = round2(leftoverNeeds + leftoverEnjoyment);
@@ -407,17 +530,46 @@ export function computeDashboardMetrics(
     fixedBillsPaid,
     fixedBillsUnpaid,
     dailyNeedsSpent,
+    bankNeedsSpent,
     remainingDailyNeeds,
     needsOverspend,
     enjoymentSpent,
+    bankEnjoymentSpent,
     remainingEnjoyment,
     enjoymentOverspend,
+    bankAvailableTotal,
+    isZeroBalanceDrySpell,
+    pendingBridges,
+    pendingBridgeTotal,
+    pendingCreditCardTotal,
+    earliestDueBridge,
+    yesterdayDate,
+    todayDate,
+    tomorrowDate,
+    yesterdaySpent,
+    todaySpent,
+    tomorrowPlanned,
+    tomorrowPlannedNeeds,
+    tomorrowPlannedEnjoyment,
     daysRemaining,
     daysElapsed,
     totalCycleDays,
     dailySafeNeeds,
     dailySafeEnjoyment,
     dailySafeTotal,
+    dailySafeAfterTomorrow,
+    totalTrackedSpent,
+    categoryBreakdown,
+    untrackedTotal,
+    untrackedPercent,
+    microSpendsTotal,
+    microSpendsCount,
+    bucketSpendBreakdown: {
+      needs: trackedNeedsNonLeak,
+      enjoyment: trackedEnjoyNonLeak,
+      untracked: untrackedTotal,
+    },
+    noSpendCount,
     emergencyTarget,
     emergencyCurrentBalance,
     emergencyRemainingGap,
@@ -470,17 +622,17 @@ export function closeCurrentCycleAndSweep(
     },
   };
 
-  // Compute next cycle start and default month-end target
   const [y, m, d] = todayStr.split('-').map(Number);
   const nextStartDateObj = new Date(y, m - 1, d + 1);
   const nextEndDateObj = new Date(nextStartDateObj.getFullYear(), nextStartDateObj.getMonth() + 1, 0);
   const nextStartStr = toLocalDateISO(nextStartDateObj);
   const nextEndStr = toLocalDateISO(nextEndDateObj);
 
-  const defaultLabel = nextStartDateObj.toLocaleDateString('en-IN', {
-    month: 'short',
-    year: 'numeric',
-  }) + ' Cycle';
+  const defaultLabel =
+    nextStartDateObj.toLocaleDateString('en-IN', {
+      month: 'short',
+      year: 'numeric',
+    }) + ' Cycle';
 
   return {
     ...state,
@@ -492,6 +644,8 @@ export function closeCurrentCycleAndSweep(
     },
     deposits: [],
     expenses: [],
+    noSpendDates: [],
+    dailyCheckins: {},
     investmentTransfers: {},
     fixedBills: state.fixedBills.map((bill) => ({ ...bill, paidInCycle: false })),
     emergency: {

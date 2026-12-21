@@ -205,4 +205,65 @@ describe('50/25/15/10 financial engine', () => {
     const restored = parseImportedBackup(json);
     expect(restored.expenses[0].title).toBe('=HYPERLINK("bad")');
   });
+
+  it('tracks Yesterday/Today/Tomorrow planned items, ₹0 bank balance with Credit Card due date, and Where Your Money Went analytics', () => {
+    const state = createDefaultState(new Date('2026-12-21T10:00:00'));
+    state.cycle = {
+      id: 'c1',
+      label: 'Dec 2026',
+      startDate: '2026-12-01',
+      targetEndDate: '2026-12-30',
+    };
+    state.expenses = [
+      {
+        id: 'e_yest',
+        amount: 200,
+        title: 'Unknown leak',
+        categoryId: 'untracked',
+        bucket: 'enjoyment',
+        date: '2026-12-20',
+        entryStatus: 'spent',
+        fundingSource: 'credit_card',
+        creditDueDate: '2027-01-05',
+        createdAt: '2026-12-20T20:00:00Z',
+      },
+      {
+        id: 'e_tom',
+        amount: 600,
+        title: 'Milk & groceries tomorrow',
+        categoryId: 'groceries',
+        bucket: 'needs',
+        date: '2026-12-22',
+        entryStatus: 'planned',
+        fundingSource: 'bank',
+        createdAt: '2026-12-21T10:00:00Z',
+      },
+    ];
+    state.bridges = [
+      {
+        id: 'br1',
+        source: 'credit_card',
+        label: 'Unknown leak',
+        amount: 200,
+        borrowedDate: '2026-12-20',
+        dueDate: '2027-01-05',
+        repaid: false,
+        expenseId: 'e_yest',
+        createdAt: '2026-12-20T20:00:00Z',
+      },
+    ];
+
+    const metrics = computeDashboardMetrics(state, '2026-12-21');
+    expect(metrics.isZeroBalanceDrySpell).toBe(true);
+    expect(metrics.bankAvailableTotal).toBe(0); // Bank balance kept cleanly at ₹0
+    expect(metrics.yesterdaySpent).toBe(200);
+    expect(metrics.todaySpent).toBe(0);
+    expect(metrics.tomorrowPlanned).toBe(600);
+    expect(metrics.pendingBridgeTotal).toBe(200);
+    expect(metrics.earliestDueBridge?.dueDate).toBe('2027-01-05');
+    expect(metrics.untrackedTotal).toBe(200);
+    expect(metrics.untrackedPercent).toBe(100);
+    expect(metrics.microSpendsCount).toBe(1);
+    expect(metrics.microSpendsTotal).toBe(200);
+  });
 });

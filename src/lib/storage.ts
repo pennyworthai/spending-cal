@@ -1,5 +1,5 @@
 import { FinanceState } from '../types/finance';
-import { generateUuid, toLocalDateISO } from './format';
+import { addDaysISO, generateUuid, toLocalDateISO } from './format';
 
 const STORAGE_KEY_PREFIX = 'rupeeflow_finance_state_v1';
 
@@ -36,6 +36,9 @@ export function createDefaultState(today: Date = new Date()): FinanceState {
     deposits: [],
     fixedBills: [],
     expenses: [],
+    bridges: [],
+    noSpendDates: [],
+    dailyCheckins: {},
     investmentAssets: [
       {
         id: 'asset_index',
@@ -102,6 +105,10 @@ export function createSampleDemoState(today: Date = new Date()): FinanceState {
   const d1 = `${year}-${month}-02`;
   const d2 = `${year}-${month}-10`;
   const todayIso = toLocalDateISO(today);
+  const yesterdayIso = addDaysISO(todayIso, -1);
+  const tomorrowIso = addDaysISO(todayIso, 1);
+  const nextMonthDue = addDaysISO(todayIso, 15);
+  const ccExpId = generateUuid();
 
   return {
     ...base,
@@ -145,6 +152,8 @@ export function createSampleDemoState(today: Date = new Date()): FinanceState {
         categoryId: 'groceries',
         bucket: 'needs',
         date: todayIso,
+        entryStatus: 'spent',
+        fundingSource: 'bank',
         createdAt: `${todayIso}T09:15:00.000Z`,
       },
       {
@@ -154,7 +163,20 @@ export function createSampleDemoState(today: Date = new Date()): FinanceState {
         categoryId: 'coffee_snacks',
         bucket: 'enjoyment',
         date: todayIso,
+        entryStatus: 'spent',
+        fundingSource: 'bank',
         createdAt: `${todayIso}T11:30:00.000Z`,
+      },
+      {
+        id: generateUuid(),
+        amount: 160,
+        title: 'Evening snacks (untracked cash)',
+        categoryId: 'untracked',
+        bucket: 'enjoyment',
+        date: yesterdayIso,
+        entryStatus: 'spent',
+        fundingSource: 'bank',
+        createdAt: `${yesterdayIso}T19:00:00.000Z`,
       },
       {
         id: generateUuid(),
@@ -162,19 +184,50 @@ export function createSampleDemoState(today: Date = new Date()): FinanceState {
         title: 'Home tiffin lunch',
         categoryId: 'home_meals',
         bucket: 'needs',
-        date: d2,
-        createdAt: `${d2}T13:20:00.000Z`,
+        date: yesterdayIso,
+        entryStatus: 'spent',
+        fundingSource: 'bank',
+        createdAt: `${yesterdayIso}T13:20:00.000Z`,
+      },
+      {
+        id: ccExpId,
+        amount: 780,
+        title: 'Zomato team dinner (Credit Card)',
+        categoryId: 'dining_out',
+        bucket: 'enjoyment',
+        date: yesterdayIso,
+        entryStatus: 'spent',
+        fundingSource: 'credit_card',
+        creditDueDate: nextMonthDue,
+        createdAt: `${yesterdayIso}T20:45:00.000Z`,
       },
       {
         id: generateUuid(),
-        amount: 780,
-        title: 'Zomato team dinner',
-        categoryId: 'dining_out',
-        bucket: 'enjoyment',
-        date: d2,
-        createdAt: `${d2}T20:45:00.000Z`,
+        amount: 450,
+        title: 'Fresh milk & veggies tomorrow',
+        categoryId: 'groceries',
+        bucket: 'needs',
+        date: tomorrowIso,
+        entryStatus: 'planned',
+        fundingSource: 'bank',
+        createdAt: `${todayIso}T12:00:00.000Z`,
       },
     ],
+    bridges: [
+      {
+        id: generateUuid(),
+        source: 'credit_card',
+        label: 'Zomato team dinner (Credit Card)',
+        amount: 780,
+        borrowedDate: yesterdayIso,
+        dueDate: nextMonthDue,
+        repaid: false,
+        expenseId: ccExpId,
+        createdAt: `${yesterdayIso}T20:45:00.000Z`,
+      },
+    ],
+    noSpendDates: [],
+    dailyCheckins: {},
     investmentTransfers: {
       asset_index: { completed: true, actualAmount: 11000, updatedAt: `${d2}T16:00:00.000Z` },
       asset_retirement: { completed: true, actualAmount: 5500, updatedAt: `${d2}T16:05:00.000Z` },
@@ -209,6 +262,9 @@ export function loadState(scopeId = 'local'): FinanceState {
       deposits: Array.isArray(parsed.deposits) ? parsed.deposits : [],
       fixedBills: Array.isArray(parsed.fixedBills) ? parsed.fixedBills : [],
       expenses: Array.isArray(parsed.expenses) ? parsed.expenses : [],
+      bridges: Array.isArray(parsed.bridges) ? parsed.bridges : [],
+      noSpendDates: Array.isArray(parsed.noSpendDates) ? parsed.noSpendDates : [],
+      dailyCheckins: parsed.dailyCheckins ?? {},
       investmentTransfers: parsed.investmentTransfers ?? {},
       closedCycles: Array.isArray(parsed.closedCycles) ? parsed.closedCycles : [],
     };

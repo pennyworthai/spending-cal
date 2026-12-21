@@ -6,6 +6,7 @@ import {
   ChevronUp,
   Circle,
   Cloud,
+  CreditCard,
   Download,
   Lock,
   LogOut,
@@ -18,8 +19,21 @@ import {
 } from 'lucide-react';
 import { getCategoryMeta } from '../lib/calculator';
 import { buildBackupJson, buildTransactionsCsv, parseImportedBackup } from '../lib/export';
-import { formatDateShort } from '../lib/format';
-import { DashboardMetrics, ExpenseBucket, FinanceState } from '../types/finance';
+import {
+  addDaysISO,
+  formatDateShort,
+  formatDateWithWeekday,
+  round2,
+  toLocalDateISO,
+} from '../lib/format';
+import {
+  BridgeSource,
+  DashboardMetrics,
+  EntryStatus,
+  ExpenseBucket,
+  FinanceState,
+  FundingSource,
+} from '../types/finance';
 import { MoneyText } from './MoneyText';
 
 interface LedgerViewProps {
@@ -34,8 +48,18 @@ interface LedgerViewProps {
   onClearPin: () => void;
   onLockNow: () => void;
   onToggleExpenseBucket: (expenseId: string, nextBucket: ExpenseBucket) => void;
+  onConfirmPlannedExpense: (expenseId: string) => void;
   onDeleteExpense: (expenseId: string) => void;
   onDeleteDeposit: (depositId: string) => void;
+  onAddBridge: (payload: {
+    source: BridgeSource;
+    label: string;
+    amount: number;
+    borrowedDate: string;
+    dueDate: string;
+  }) => void;
+  onToggleBridgeRepaid: (bridgeId: string) => void;
+  onDeleteBridge: (bridgeId: string) => void;
   onAddFixedBill: (payload: { name: string; amount: number; dueDay: number }) => void;
   onToggleBillPaid: (billId: string) => void;
   onDeleteBill: (billId: string) => void;
@@ -45,7 +69,7 @@ interface LedgerViewProps {
   onResetAll: () => void;
 }
 
-type FilterTab = 'all' | 'needs' | 'enjoyment' | 'income';
+type FilterTab = 'all' | 'needs' | 'enjoyment' | 'planned' | 'credit_card' | 'untracked' | 'income';
 
 export const LedgerView: React.FC<LedgerViewProps> = ({
   state,
@@ -59,8 +83,12 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
   onClearPin,
   onLockNow,
   onToggleExpenseBucket,
+  onConfirmPlannedExpense,
   onDeleteExpense,
   onDeleteDeposit,
+  onAddBridge,
+  onToggleBridgeRepaid,
+  onDeleteBridge,
   onAddFixedBill,
   onToggleBillPaid,
   onDeleteBill,
@@ -76,6 +104,14 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
   const [billName, setBillName] = useState('');
   const [billAmount, setBillAmount] = useState('');
   const [billDueDay, setBillDueDay] = useState('5');
+
+  // Bridge / Credit Card manual entry form
+  const [showBridgeForm, setShowBridgeForm] = useState(false);
+  const [bridgeSource, setBridgeSource] = useState<BridgeSource>('credit_card');
+  const [bridgeLabel, setBridgeLabel] = useState('');
+  const [bridgeAmount, setBridgeAmount] = useState('');
+  const [bridgeDueDate, setBridgeDueDate] = useState(() => addDaysISO(toLocalDateISO(), 30));
+
   const [confirmSweep, setConfirmSweep] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
   const [expandedArchiveId, setExpandedArchiveId] = useState<string | null>(null);
@@ -89,9 +125,10 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
     [state.incomeStreams]
   );
 
-  const combinedItems = useMemo(() => {
+  // Build grouped day-by-day items with clear dates & daily spent totals
+  const groupedDays = useMemo(() => {
     const q = query.trim().toLowerCase();
-    const list: Array<
+    type LedgerItem =
       | {
           kind: 'expense';
           id: string;
@@ -101,6 +138,9 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
           subtitle: string;
           amount: number;
           bucket: ExpenseBucket;
+          entryStatus: EntryStatus;
+          fundingSource: FundingSource;
+          creditDueDate?: string;
         }
       | {
           kind: 'income';
@@ -110,13 +150,20 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
           title: string;
           subtitle: string;
           amount: number;
-        }
-    > = [];
+        };
+
+    const list: LedgerItem[] = [];
 
     if (filter !== 'income') {
       for (const exp of state.expenses) {
+        const status = exp.entryStatus ?? 'spent';
+        const funding = exp.fundingSource ?? 'bank';
         if (filter === 'needs' && exp.bucket !== 'needs') continue;
         if (filter === 'enjoyment' && exp.bucket !== 'enjoyment') continue;
+        if (filter === 'planned' && status !== 'planned') continue;
+        if (filter === 'credit_card' && funding !== 'credit_card') continue;
+        if (filter === 'untracked' && exp.categoryId !== 'untracked') continue;
+
         const catLabel = getCategoryMeta(exp.categoryId).label;
         if (q && !exp.title.toLowerCase().includes(q) && !catLabel.toLowerCase().includes(q)) {
           continue;
@@ -127,9 +174,12 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
           date: exp.date,
           createdAt: exp.createdAt,
           title: exp.title,
-          subtitle: `${catLabel} · ${formatDateShort(exp.date)}`,
+          subtitle: catLabel,
           amount: exp.amount,
           bucket: exp.bucket,
+          entryStatus: status,
+          fundingSource: funding,
+          creditDueDate: exp.creditDueDate,
         });
       }
     }
@@ -145,16 +195,28 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
           date: dep.date,
           createdAt: dep.createdAt,
           title: fullTitle,
-          subtitle: `50/25/15/10 Deposit · ${formatDateShort(dep.date)}`,
+          subtitle: '50/25/15/10 Deposit',
           amount: dep.amount,
         });
       }
     }
 
-    return list.sort((a, b) => {
+    list.sort((a, b) => {
       if (a.date !== b.date) return b.date.localeCompare(a.date);
       return b.createdAt.localeCompare(a.createdAt);
     });
+
+    const groups = new Map<string, { date: string; daySpent: number; items: LedgerItem[] }>();
+    for (const item of list) {
+      const existing = groups.get(item.date) ?? { date: item.date, daySpent: 0, items: [] };
+      existing.items.push(item);
+      if (item.kind === 'expense' && item.entryStatus === 'spent') {
+        existing.daySpent = round2(existing.daySpent + item.amount);
+      }
+      groups.set(item.date, existing);
+    }
+
+    return Array.from(groups.values());
   }, [state.expenses, state.deposits, filter, query, streamMap]);
 
   const handleAddBillSubmit = (e: React.FormEvent) => {
@@ -169,6 +231,22 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
     setBillName('');
     setBillAmount('');
     setShowBillForm(false);
+  };
+
+  const handleAddBridgeSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const amt = Number(bridgeAmount);
+    if (!bridgeLabel.trim() || !Number.isFinite(amt) || amt <= 0 || !bridgeDueDate) return;
+    onAddBridge({
+      source: bridgeSource,
+      label: bridgeLabel.trim(),
+      amount: amt,
+      borrowedDate: metrics.todayDate,
+      dueDate: bridgeDueDate,
+    });
+    setBridgeLabel('');
+    setBridgeAmount('');
+    setShowBridgeForm(false);
   };
 
   const handlePinSave = async (e: React.FormEvent) => {
@@ -325,16 +403,152 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
         )}
       </section>
 
-      {/* Transactions Ledger */}
+      {/* Credit Card & Borrowed Bridges Tracker */}
       <section className="frosted-card rounded-3xl p-4">
-        <h2 className="text-sm font-semibold text-slate-950">Activity Ledger</h2>
+        <div className="mb-3 flex items-center justify-between">
+          <div>
+            <h2 className="flex items-center gap-1.5 text-sm font-semibold text-slate-950">
+              <CreditCard className="h-4 w-4 text-amber-700" />
+              Credit Card & Bridge Repayments
+            </h2>
+            <p className="text-xs text-slate-500">
+              Keeps bank balance at ₹0 while tracking exact due dates
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowBridgeForm((v) => !v)}
+            className="pressable inline-flex min-h-[38px] items-center gap-1 rounded-xl bg-amber-700 px-3 text-xs font-semibold text-white"
+          >
+            <Plus className="h-3.5 w-3.5" /> Add
+          </button>
+        </div>
+
+        {showBridgeForm && (
+          <form onSubmit={handleAddBridgeSubmit} className="mb-3 space-y-2 rounded-2xl bg-slate-50 p-3">
+            <div className="grid grid-cols-3 gap-1.5">
+              {(
+                [
+                  ['credit_card', 'Credit Card'],
+                  ['emergency_shield', 'Emergency'],
+                  ['iou', 'IOU / Friend'],
+                ] as const
+              ).map(([src, label]) => (
+                <button
+                  key={src}
+                  type="button"
+                  onClick={() => setBridgeSource(src)}
+                  className={`min-h-[36px] rounded-xl text-xs font-semibold ${
+                    bridgeSource === src
+                      ? 'bg-slate-900 text-white'
+                      : 'bg-white text-slate-700 ring-1 ring-slate-200'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <input
+                type="text"
+                value={bridgeLabel}
+                onChange={(e) => setBridgeLabel(e.target.value)}
+                placeholder="HDFC Card / Grocery"
+                className="min-h-[42px] rounded-xl border border-slate-200 bg-white px-3 text-sm"
+              />
+              <input
+                type="number"
+                inputMode="decimal"
+                min="0"
+                value={bridgeAmount}
+                onChange={(e) => setBridgeAmount(e.target.value)}
+                placeholder="₹ Amount"
+                className="min-h-[42px] rounded-xl border border-slate-200 bg-white px-3 text-sm"
+              />
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <label htmlFor="manual-bridge-due" className="text-xs font-medium text-slate-600">
+                Exact Repayment Date
+              </label>
+              <input
+                id="manual-bridge-due"
+                type="date"
+                value={bridgeDueDate}
+                onChange={(e) => setBridgeDueDate(e.target.value)}
+                className="min-h-[40px] rounded-xl border border-slate-200 bg-white px-2.5 text-xs"
+              />
+            </div>
+            <button
+              type="submit"
+              className="pressable min-h-[42px] w-full rounded-xl bg-amber-800 text-xs font-semibold text-white"
+            >
+              Save Repayment Reminder
+            </button>
+          </form>
+        )}
+
+        {(state.bridges ?? []).length === 0 ? (
+          <p className="rounded-2xl bg-slate-50 p-3 text-center text-xs text-slate-500">
+            No pending credit card or borrowed bridge items.
+          </p>
+        ) : (
+          <div className="space-y-2">
+            {(state.bridges ?? []).map((bridge) => (
+              <div
+                key={bridge.id}
+                className={`flex items-center justify-between gap-2 rounded-2xl px-3 py-2 text-xs ${
+                  bridge.repaid ? 'bg-slate-50 opacity-70' : 'bg-amber-50/70 ring-1 ring-amber-200'
+                }`}
+              >
+                <button
+                  type="button"
+                  onClick={() => onToggleBridgeRepaid(bridge.id)}
+                  className="pressable flex min-h-[40px] flex-1 items-center gap-2.5 text-left"
+                >
+                  {bridge.repaid ? (
+                    <CheckCircle2 className="h-4 w-4 text-emerald-700" />
+                  ) : (
+                    <Circle className="h-4 w-4 text-amber-700" />
+                  )}
+                  <div>
+                    <div className={`font-semibold text-slate-900 ${bridge.repaid ? 'line-through' : ''}`}>
+                      {bridge.label}
+                    </div>
+                    <div className="text-[11px] text-slate-600">
+                      Due {formatDateWithWeekday(bridge.dueDate)} ·{' '}
+                      {bridge.repaid ? 'Repaid ✓' : 'Pending'}
+                    </div>
+                  </div>
+                </button>
+                <div className="flex items-center gap-2">
+                  <span className="font-bold text-slate-950">
+                    <MoneyText amount={bridge.amount} privacyBlur={privacy} />
+                  </span>
+                  <button
+                    type="button"
+                    aria-label={`Delete ${bridge.label}`}
+                    onClick={() => onDeleteBridge(bridge.id)}
+                    className="pressable flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:text-rose-600"
+                  >
+                    <Trash2 className="h-4 w-4" />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
+      {/* Day-by-Day Transactions Ledger */}
+      <section className="frosted-card rounded-3xl p-4">
+        <h2 className="text-sm font-semibold text-slate-950">Activity Ledger (By Day)</h2>
         <div className="relative mt-2.5">
           <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-slate-400" />
           <input
             type="search"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search food, groceries, income..."
+            placeholder="Search food, groceries, credit card, untracked..."
             className="min-h-[44px] w-full rounded-2xl bg-slate-100 py-2 pr-3 pl-9 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none"
           />
         </div>
@@ -345,6 +559,9 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
               ['all', 'All'],
               ['needs', 'Needs 50%'],
               ['enjoyment', 'Enjoy 10%'],
+              ['planned', 'Planned'],
+              ['credit_card', 'Credit Card'],
+              ['untracked', 'Untracked'],
               ['income', 'Income'],
             ] as const
           ).map(([key, label]) => (
@@ -361,59 +578,112 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
           ))}
         </div>
 
-        <div className="mt-3 divide-y divide-slate-100">
-          {combinedItems.length === 0 ? (
+        <div className="mt-3 space-y-3">
+          {groupedDays.length === 0 ? (
             <p className="py-6 text-center text-sm text-slate-500">
               No matching entries in this cycle.
             </p>
           ) : (
-            combinedItems.map((item) => (
-              <div key={item.id} className="flex items-center justify-between gap-2 py-2.5">
-                <div className="min-w-0 flex-1">
-                  <div className="truncate text-sm font-medium text-slate-900">{item.title}</div>
-                  <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
-                    <span>{item.subtitle}</span>
-                    {item.kind === 'expense' && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onToggleExpenseBucket(
-                            item.id,
-                            item.bucket === 'needs' ? 'enjoyment' : 'needs'
-                          )
-                        }
-                        className={`pressable rounded-full px-2 py-0.5 font-semibold ${
-                          item.bucket === 'needs'
-                            ? 'bg-blue-50 text-blue-700'
-                            : 'bg-rose-50 text-rose-700'
-                        }`}
-                      >
-                        {item.bucket === 'needs' ? 'Needs 50%' : 'Enjoy 10%'} ⇄
-                      </button>
-                    )}
-                  </div>
-                </div>
-                <div className="flex items-center gap-2">
-                  <span
-                    className={`text-sm font-semibold ${
-                      item.kind === 'income' ? 'text-emerald-700' : 'text-slate-950'
-                    }`}
-                  >
-                    {item.kind === 'income' ? '+' : '-'}
-                    <MoneyText amount={item.amount} privacyBlur={privacy} />
+            groupedDays.map((group) => (
+              <div key={group.date} className="rounded-2xl bg-slate-50/80 p-3">
+                <div className="mb-1.5 flex items-center justify-between border-b border-slate-200/70 pb-1.5 text-xs">
+                  <span className="font-semibold text-slate-800">
+                    {formatDateWithWeekday(group.date)}
+                    {group.date === metrics.todayDate
+                      ? ' (Today)'
+                      : group.date === metrics.yesterdayDate
+                        ? ' (Yesterday)'
+                        : group.date === metrics.tomorrowDate
+                          ? ' (Tomorrow)'
+                          : ''}
                   </span>
-                  <button
-                    type="button"
-                    aria-label={`Delete ${item.title}`}
-                    onClick={() =>
-                      item.kind === 'expense'
-                        ? onDeleteExpense(item.id)
-                        : onDeleteDeposit(item.id)
-                    }
-                    className="pressable flex h-9 w-9 items-center justify-center rounded-xl text-slate-400 hover:bg-rose-50 hover:text-rose-600"
-                  >
-                    <Trash2 className="h-4 w-4" />
-                  </button>
+                  {group.daySpent > 0 && (
+                    <span className="tabular-nums font-semibold text-slate-600">
+                      Spent: <MoneyText amount={group.daySpent} privacyBlur={privacy} />
+                    </span>
+                  )}
+                </div>
+
+                <div className="divide-y divide-slate-200/60">
+                  {group.items.map((item) => (
+                    <div key={item.id} className="flex items-center justify-between gap-2 py-2">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5">
+                          <span className="truncate text-sm font-medium text-slate-900">
+                            {item.title}
+                          </span>
+                          {item.kind === 'expense' && item.entryStatus === 'planned' && (
+                            <span className="shrink-0 rounded-full bg-blue-100 px-1.5 py-0.5 text-[10px] font-semibold text-blue-800">
+                              Planned
+                            </span>
+                          )}
+                          {item.kind === 'expense' && item.fundingSource === 'credit_card' && (
+                            <span className="shrink-0 rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-900">
+                              Card
+                            </span>
+                          )}
+                        </div>
+                        <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
+                          <span>{item.subtitle}</span>
+                          {item.kind === 'expense' && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onToggleExpenseBucket(
+                                    item.id,
+                                    item.bucket === 'needs' ? 'enjoyment' : 'needs'
+                                  )
+                                }
+                                className={`pressable rounded-full px-2 py-0.5 font-semibold ${
+                                  item.bucket === 'needs'
+                                    ? 'bg-blue-50 text-blue-700'
+                                    : 'bg-rose-50 text-rose-700'
+                                }`}
+                              >
+                                {item.bucket === 'needs' ? 'Needs 50%' : 'Enjoy 10%'} ⇄
+                              </button>
+                              {item.entryStatus === 'planned' && (
+                                <button
+                                  type="button"
+                                  onClick={() => onConfirmPlannedExpense(item.id)}
+                                  className="rounded-full bg-emerald-100 px-2 py-0.5 font-semibold text-emerald-800"
+                                >
+                                  Confirm Paid
+                                </button>
+                              )}
+                            </>
+                          )}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <span
+                          className={`text-sm font-semibold ${
+                            item.kind === 'income' ? 'text-emerald-700' : 'text-slate-950'
+                          }`}
+                        >
+                          {item.kind === 'income'
+                            ? '+'
+                            : item.entryStatus === 'planned'
+                              ? ''
+                              : '-'}
+                          <MoneyText amount={item.amount} privacyBlur={privacy} />
+                        </span>
+                        <button
+                          type="button"
+                          aria-label={`Delete ${item.title}`}
+                          onClick={() =>
+                            item.kind === 'expense'
+                              ? onDeleteExpense(item.id)
+                              : onDeleteDeposit(item.id)
+                          }
+                          className="pressable flex h-9 w-9 items-center justify-center rounded-xl text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
                 </div>
               </div>
             ))
@@ -627,7 +897,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
                         <div className="text-[11px] font-medium text-slate-600">
                           {dailyDeposits.length} deposit(s) · {dailyExpenses.length} expense(s)
                         </div>
-                        {dailyExpenses.slice(0, 12).map((exp) => (
+                        {dailyExpenses.slice(0, 15).map((exp) => (
                           <div key={exp.id} className="flex justify-between text-[11px] text-slate-700">
                             <span className="truncate pr-2">
                               {formatDateShort(exp.date)} · {exp.title} ({exp.bucket})
