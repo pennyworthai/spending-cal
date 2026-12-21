@@ -1,0 +1,220 @@
+import { FinanceState } from '../types/finance';
+import { toLocalDateISO } from './format';
+
+const STORAGE_KEY = 'rupeeflow_finance_state_v1';
+
+export function createInitialCycle(today: Date = new Date()) {
+  const start = new Date(today.getFullYear(), today.getMonth(), 1);
+  const end = new Date(today.getFullYear(), today.getMonth() + 1, 0);
+  const label =
+    today.toLocaleDateString('en-IN', {
+      month: 'short',
+      year: 'numeric',
+    }) + ' Cycle';
+  return {
+    id: `cycle_${start.getTime()}`,
+    label,
+    startDate: toLocalDateISO(start),
+    targetEndDate: toLocalDateISO(end),
+  };
+}
+
+export function createDefaultState(today: Date = new Date()): FinanceState {
+  return {
+    version: 1,
+    cycle: createInitialCycle(today),
+    incomeStreams: [
+      { id: 'stream_freelance', name: 'Freelance Projects', color: '#1D4ED8' },
+      { id: 'stream_retainer', name: 'Client Retainers', color: '#047857' },
+      { id: 'stream_consulting', name: 'Consulting / Contract', color: '#6D28D9' },
+      { id: 'stream_side', name: 'Side & Dividends', color: '#B45309' },
+    ],
+    deposits: [],
+    fixedBills: [],
+    expenses: [],
+    investmentAssets: [
+      {
+        id: 'asset_index',
+        name: 'Index / Mutual Funds (SIP)',
+        shortName: 'Index & MF',
+        percent: 40,
+        expectedCagr: 12,
+        color: '#047857',
+      },
+      {
+        id: 'asset_retirement',
+        name: 'Retirement (PPF / NPS)',
+        shortName: 'Retirement',
+        percent: 20,
+        expectedCagr: 8.5,
+        color: '#0F766E',
+      },
+      {
+        id: 'asset_stocks',
+        name: 'Individual Stocks',
+        shortName: 'Stocks',
+        percent: 15,
+        expectedCagr: 14,
+        color: '#1D4ED8',
+      },
+      {
+        id: 'asset_gold_bonds',
+        name: 'Gold / Bonds / Fixed Income',
+        shortName: 'Gold & Bonds',
+        percent: 15,
+        expectedCagr: 8,
+        color: '#B45309',
+      },
+      {
+        id: 'asset_crypto',
+        name: 'Crypto',
+        shortName: 'Crypto',
+        percent: 10,
+        expectedCagr: 18,
+        color: '#7C3AED',
+      },
+    ],
+    investmentTransfers: {},
+    emergency: {
+      startingBalance: 0,
+      monthlyNeedsBaseline: 25000,
+      targetMonths: 3,
+    },
+    cumulativeInvestedTotal: 0,
+    closedCycles: [],
+    settings: {
+      privacyBlur: false,
+      existingPortfolioBalance: 0,
+      defaultProjectionYears: 10,
+      defaultStepUpPercent: 5,
+    },
+  };
+}
+
+export function createSampleDemoState(today: Date = new Date()): FinanceState {
+  const base = createDefaultState(today);
+  const year = today.getFullYear();
+  const month = String(today.getMonth() + 1).padStart(2, '0');
+  const d1 = `${year}-${month}-02`;
+  const d2 = `${year}-${month}-10`;
+  const todayIso = toLocalDateISO(today);
+
+  return {
+    ...base,
+    emergency: {
+      startingBalance: 54000,
+      monthlyNeedsBaseline: 30000,
+      targetMonths: 3, // ₹90,000 target (currently 60% funded)
+    },
+    cumulativeInvestedTotal: 145000,
+    deposits: [
+      {
+        id: 'dep_demo_1',
+        streamId: 'stream_retainer',
+        amount: 65000,
+        note: 'Monthly UI retainer',
+        date: d1,
+        createdAt: `${d1}T10:00:00.000Z`,
+        checklistDone: { investment: true, emergency: true, needs: true, enjoyment: true },
+      },
+      {
+        id: 'dep_demo_2',
+        streamId: 'stream_freelance',
+        amount: 45000,
+        note: 'Product sprint milestone',
+        date: d2,
+        createdAt: `${d2}T15:30:00.000Z`,
+        checklistDone: { investment: false, emergency: false, needs: true, enjoyment: true },
+      },
+    ],
+    fixedBills: [
+      { id: 'bill_rent', name: 'Rent & Maintenance', amount: 18000, dueDay: 5, paidInCycle: true, active: true },
+      { id: 'bill_wifi', name: 'Fiber Wi-Fi & Mobile', amount: 1499, dueDay: 8, paidInCycle: true, active: true },
+      { id: 'bill_elec', name: 'Electricity & Utilities', amount: 2400, dueDay: 15, paidInCycle: false, active: true },
+      { id: 'bill_transit', name: 'Metro / Fuel Pass', amount: 2200, dueDay: 1, paidInCycle: true, active: true },
+    ],
+    expenses: [
+      {
+        id: 'exp_demo_1',
+        amount: 1450,
+        title: 'Weekly groceries & produce',
+        categoryId: 'groceries',
+        bucket: 'needs',
+        date: todayIso,
+        createdAt: `${todayIso}T09:15:00.000Z`,
+      },
+      {
+        id: 'exp_demo_2',
+        amount: 240,
+        title: 'Specialty cold brew',
+        categoryId: 'coffee_snacks',
+        bucket: 'enjoyment',
+        date: todayIso,
+        createdAt: `${todayIso}T11:30:00.000Z`,
+      },
+      {
+        id: 'exp_demo_3',
+        amount: 320,
+        title: 'Home tiffin lunch',
+        categoryId: 'home_meals',
+        bucket: 'needs',
+        date: d2,
+        createdAt: `${d2}T13:20:00.000Z`,
+      },
+      {
+        id: 'exp_demo_4',
+        amount: 780,
+        title: 'Zomato team dinner',
+        categoryId: 'dining_out',
+        bucket: 'enjoyment',
+        date: d2,
+        createdAt: `${d2}T20:45:00.000Z`,
+      },
+    ],
+    investmentTransfers: {
+      asset_index: { completed: true, actualAmount: 11000, updatedAt: `${d2}T16:00:00.000Z` },
+      asset_retirement: { completed: true, actualAmount: 5500, updatedAt: `${d2}T16:05:00.000Z` },
+    },
+    settings: {
+      ...base.settings,
+      existingPortfolioBalance: 145000,
+    },
+  };
+}
+
+export function loadState(): FinanceState {
+  try {
+    const raw = window.localStorage.getItem(STORAGE_KEY);
+    if (!raw) return createDefaultState();
+    const parsed = JSON.parse(raw) as Partial<FinanceState>;
+    const fallback = createDefaultState();
+    return {
+      ...fallback,
+      ...parsed,
+      cycle: { ...fallback.cycle, ...parsed.cycle },
+      emergency: { ...fallback.emergency, ...parsed.emergency },
+      settings: { ...fallback.settings, ...parsed.settings },
+      incomeStreams: Array.isArray(parsed.incomeStreams) && parsed.incomeStreams.length
+        ? parsed.incomeStreams
+        : fallback.incomeStreams,
+      investmentAssets: Array.isArray(parsed.investmentAssets) && parsed.investmentAssets.length
+        ? parsed.investmentAssets
+        : fallback.investmentAssets,
+      deposits: Array.isArray(parsed.deposits) ? parsed.deposits : [],
+      fixedBills: Array.isArray(parsed.fixedBills) ? parsed.fixedBills : [],
+      expenses: Array.isArray(parsed.expenses) ? parsed.expenses : [],
+      investmentTransfers: parsed.investmentTransfers ?? {},
+      closedCycles: Array.isArray(parsed.closedCycles) ? parsed.closedCycles : [],
+    };
+  } catch {
+    return createDefaultState();
+  }
+}
+
+export function saveState(state: FinanceState): void {
+  try {
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+  } catch {
+    // Ignore storage quota errors silently in restricted private tabs
+  }
+}

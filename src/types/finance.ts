@@ -1,0 +1,209 @@
+export type BucketKey = 'needs' | 'investment' | 'emergency' | 'enjoyment';
+
+export type ExpenseBucket = 'needs' | 'enjoyment';
+
+export type ExpenseCategoryId =
+  | 'groceries'
+  | 'home_meals'
+  | 'dining_out'
+  | 'coffee_snacks'
+  | 'transport'
+  | 'utilities_health'
+  | 'shopping'
+  | 'entertainment'
+  | 'other';
+
+export interface CategoryMeta {
+  id: ExpenseCategoryId;
+  label: string;
+  shortLabel: string;
+  defaultBucket: ExpenseBucket;
+  keywords: string[];
+}
+
+export interface IncomeStream {
+  id: string;
+  name: string;
+  color: string;
+  archived?: boolean;
+}
+
+export interface PaydayChecklistState {
+  investment: boolean;
+  emergency: boolean;
+  needs: boolean;
+  enjoyment: boolean;
+}
+
+export interface IncomeDeposit {
+  id: string;
+  streamId: string;
+  amount: number;
+  note: string;
+  date: string; // YYYY-MM-DD
+  createdAt: string;
+  checklistDone: PaydayChecklistState;
+}
+
+export interface ComputedDepositAllocation {
+  depositId: string;
+  needs: number;
+  investmentBase: number;
+  rawEmergency15: number;
+  emergencyAllocated: number;
+  emergencyOverflowToInvestment: number;
+  investmentTotal: number;
+  enjoyment: number;
+  emergencyFulfilledOnThisDeposit: boolean;
+}
+
+export interface InvestmentAsset {
+  id: string;
+  name: string;
+  shortName: string;
+  percent: number; // 0-100; sum across active assets = 100
+  expectedCagr: number; // % annual return assumption
+  color: string;
+}
+
+export interface InvestmentTransferStatus {
+  completed: boolean;
+  actualAmount?: number;
+  updatedAt?: string;
+}
+
+export interface FixedBill {
+  id: string;
+  name: string;
+  amount: number;
+  dueDay: number;
+  paidInCycle: boolean;
+  active: boolean;
+}
+
+export interface ExpenseEntry {
+  id: string;
+  amount: number;
+  title: string;
+  categoryId: ExpenseCategoryId;
+  bucket: ExpenseBucket;
+  date: string; // YYYY-MM-DD
+  createdAt: string;
+}
+
+export interface EmergencyFundConfig {
+  startingBalance: number;
+  monthlyNeedsBaseline: number;
+  targetMonths: number; // default 3
+}
+
+export interface CycleInfo {
+  id: string;
+  label: string;
+  startDate: string; // YYYY-MM-DD
+  targetEndDate: string; // YYYY-MM-DD
+}
+
+export interface ClosedCycleRecord {
+  id: string;
+  label: string;
+  startDate: string;
+  endDate: string;
+  totalIncome: number;
+  allocated: {
+    needs: number;
+    investment: number;
+    emergency: number;
+    enjoyment: number;
+  };
+  spentNeeds: number;
+  spentEnjoyment: number;
+  sweptToEmergency: number;
+  sweptToInvestment: number;
+  closedAt: string;
+}
+
+export interface AppSettings {
+  privacyBlur: boolean;
+  existingPortfolioBalance: number;
+  defaultProjectionYears: 5 | 10 | 20 | 30;
+  defaultStepUpPercent: number;
+}
+
+export interface FinanceState {
+  version: number;
+  cycle: CycleInfo;
+  incomeStreams: IncomeStream[];
+  deposits: IncomeDeposit[];
+  fixedBills: FixedBill[];
+  expenses: ExpenseEntry[];
+  investmentAssets: InvestmentAsset[];
+  investmentTransfers: Record<string, InvestmentTransferStatus>;
+  emergency: EmergencyFundConfig;
+  cumulativeInvestedTotal: number;
+  closedCycles: ClosedCycleRecord[];
+  settings: AppSettings;
+}
+
+export interface StreamSummary {
+  stream: IncomeStream;
+  totalAmount: number;
+  depositCount: number;
+  sharePercent: number;
+}
+
+export interface AssetAllocationDetail {
+  asset: InvestmentAsset;
+  targetAmount: number;
+  completed: boolean;
+  actualAmount: number;
+}
+
+export interface DashboardMetrics {
+  totalCycleIncome: number;
+  allocatedNeeds: number;
+  allocatedInvestmentBase: number;
+  allocatedInvestmentOverflow: number;
+  allocatedInvestmentTotal: number;
+  allocatedEmergency: number;
+  allocatedEnjoyment: number;
+  fixedBillsTotal: number;
+  fixedBillsPaid: number;
+  fixedBillsUnpaid: number;
+  dailyNeedsSpent: number;
+  remainingDailyNeeds: number;
+  needsOverspend: number;
+  enjoymentSpent: number;
+  remainingEnjoyment: number;
+  enjoymentOverspend: number;
+  daysRemaining: number;
+  daysElapsed: number;
+  totalCycleDays: number;
+  dailySafeNeeds: number;
+  dailySafeEnjoyment: number;
+  dailySafeTotal: number;
+  emergencyTarget: number;
+  emergencyCurrentBalance: number;
+  emergencyRemainingGap: number;
+  emergencyPercentComplete: number;
+  emergencyMonthsCovered: number;
+  isEmergencyFunded: boolean;
+  activeRuleRatios: {
+    needs: number;
+    investment: number;
+    emergency: number;
+    enjoyment: number;
+  };
+  depositAllocations: Record<string, ComputedDepositAllocation>;
+  streamSummaries: StreamSummary[];
+  assetAllocations: AssetAllocationDetail[];
+  assetSplitSumPercent: number;
+  blendedExpectedCagr: number;
+  sweepPreview: {
+    leftoverNeeds: number;
+    leftoverEnjoyment: number;
+    totalSweepable: number;
+    toEmergency: number;
+    toInvestment: number;
+  };
+}
