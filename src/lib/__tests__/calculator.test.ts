@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   closeCurrentCycleAndSweep,
   computeDashboardMetrics,
+  computeHistoryRollups,
   splitDepositBase,
 } from '../calculator';
 import { buildBackupJson, buildTransactionsCsv, parseImportedBackup } from '../export';
@@ -265,5 +266,176 @@ describe('50/25/15/10 financial engine', () => {
     expect(metrics.untrackedPercent).toBe(100);
     expect(metrics.microSpendsCount).toBe(1);
     expect(metrics.microSpendsTotal).toBe(200);
+  });
+
+  it('tracks Day +2 / upcoming planned totals separately from planned Credit Card / Bridge items', () => {
+    const state = createDefaultState(new Date('2026-12-21T10:00:00'));
+    state.cycle = {
+      id: 'c1',
+      label: 'Dec 2026',
+      startDate: '2026-12-01',
+      targetEndDate: '2026-12-30', // Dec 21..30 inclusive = 10 days
+    };
+    state.deposits = [
+      {
+        id: 'd1',
+        streamId: 'stream_freelance',
+        amount: 20000, // 10,000 Needs, 2,000 Enjoy -> 1,200/day Safe-to-Spend
+        note: '',
+        date: '2026-12-01',
+        createdAt: '2026-12-01T10:00:00Z',
+        checklistDone: { investment: true, emergency: true, needs: true, enjoyment: true },
+      },
+    ];
+    state.expenses = [
+      {
+        id: 'e_tmrw_bank',
+        amount: 1000,
+        title: 'Groceries tomorrow',
+        categoryId: 'groceries',
+        bucket: 'needs',
+        date: '2026-12-22',
+        entryStatus: 'planned',
+        fundingSource: 'bank',
+        createdAt: '2026-12-21T10:00:00Z',
+      },
+      {
+        id: 'e_day2_card',
+        amount: 1500,
+        title: 'Flight booking card',
+        categoryId: 'entertainment',
+        bucket: 'enjoyment',
+        date: '2026-12-23',
+        entryStatus: 'planned',
+        fundingSource: 'credit_card',
+        creditDueDate: '2027-01-10',
+        createdAt: '2026-12-21T11:00:00Z',
+      },
+    ];
+
+    const metrics = computeDashboardMetrics(state, '2026-12-21');
+    expect(metrics.dayAfterDate).toBe('2026-12-23');
+    expect(metrics.tomorrowPlanned).toBe(1000);
+    expect(metrics.dayAfterPlanned).toBe(1500);
+    expect(metrics.upcomingPlannedTotal).toBe(2500);
+    expect(metrics.tomorrowBankPlannedNeeds).toBe(1000);
+    expect(metrics.tomorrowBankPlannedEnjoyment).toBe(0);
+    // Safe after tomorrow deducts ONLY bank planned Needs (10k - 1k = 9k / 10 = 900) + Enjoy (2k / 10 = 200) = 1,100
+    expect(metrics.dailySafeAfterTomorrow).toBe(1100);
+  });
+
+  it('aggregates Yearly & Monthly history rollups across active cycle, archived cycles, and legacy summary-only cycles', () => {
+    const state = createDefaultState(new Date('2026-12-21T10:00:00'));
+    state.deposits = [
+      {
+        id: 'd_dec',
+        streamId: 'stream_freelance',
+        amount: 10000,
+        note: '',
+        date: '2026-12-21',
+        createdAt: '2026-12-21T10:00:00Z',
+        checklistDone: { investment: false, emergency: false, needs: false, enjoyment: false },
+      },
+    ];
+    state.expenses = [
+      {
+        id: 'e_dec_1',
+        amount: 500,
+        title: 'Groceries',
+        categoryId: 'groceries',
+        bucket: 'needs',
+        date: '2026-12-21',
+        entryStatus: 'spent',
+        fundingSource: 'bank',
+        createdAt: '2026-12-21T11:00:00Z',
+      },
+      {
+        id: 'e_dec_leak',
+        amount: 200,
+        title: 'Cash leak',
+        categoryId: 'untracked',
+        bucket: 'enjoyment',
+        date: '2026-12-21',
+        entryStatus: 'spent',
+        fundingSource: 'bank',
+        createdAt: '2026-12-21T12:00:00Z',
+      },
+    ];
+    state.closedCycles = [
+      {
+        id: 'c_nov',
+        label: 'Nov 2026 Cycle',
+        startDate: '2026-11-01',
+        endDate: '2026-11-30',
+        totalIncome: 30000,
+        allocated: { needs: 15000, investment: 7500, emergency: 4500, enjoyment: 3000 },
+        spentNeeds: 12000,
+        spentEnjoyment: 2500,
+        sweptToEmergency: 3500,
+        sweptToInvestment: 0,
+        closedAt: '2026-11-30T23:59:00Z',
+        archivedDetails: {
+          deposits: [
+            {
+              id: 'd_nov',
+              streamId: 'stream_freelance',
+              amount: 30000,
+              note: '',
+              date: '2026-11-05',
+              createdAt: '2026-11-05T10:00:00Z',
+              checklistDone: { investment: true, emergency: true, needs: true, enjoyment: true },
+            },
+          ],
+          expenses: [
+            {
+              id: 'e_nov_1',
+              amount: 12000,
+              title: 'Rent',
+              categoryId: 'utilities_health',
+              bucket: 'needs',
+              date: '2026-11-06',
+              entryStatus: 'spent',
+              fundingSource: 'bank',
+              createdAt: '2026-11-06T10:00:00Z',
+            },
+            {
+              id: 'e_nov_2',
+              amount: 2500,
+              title: 'Concert',
+              categoryId: 'entertainment',
+              bucket: 'enjoyment',
+              date: '2026-11-18',
+              entryStatus: 'spent',
+              fundingSource: 'bank',
+              createdAt: '2026-11-18T10:00:00Z',
+            },
+          ],
+        },
+      },
+      {
+        id: 'c_2025',
+        label: 'Dec 2025 Cycle',
+        startDate: '2025-12-01',
+        endDate: '2025-12-31',
+        totalIncome: 50000,
+        allocated: { needs: 25000, investment: 12500, emergency: 7500, enjoyment: 5000 },
+        spentNeeds: 20000,
+        spentEnjoyment: 4000,
+        sweptToEmergency: 6000,
+        sweptToInvestment: 0,
+        closedAt: '2025-12-31T23:59:00Z',
+      },
+    ];
+
+    const rollups = computeHistoryRollups(state);
+    expect(rollups.byYear.map((y) => y.periodKey)).toEqual(['2026', '2025']);
+    expect(rollups.byYear[0].income).toBe(40000);
+    expect(rollups.byYear[0].spent).toBe(15200);
+    expect(rollups.byYear[0].spentNeeds).toBe(12500);
+    expect(rollups.byYear[0].spentEnjoyment).toBe(2500);
+    expect(rollups.byYear[0].untracked).toBe(200);
+    expect(rollups.byYear[1].income).toBe(50000);
+    expect(rollups.byYear[1].spent).toBe(24000);
+    expect(rollups.byMonth.map((m) => m.periodKey)).toEqual(['2026-12', '2026-11', '2025-12']);
   });
 });

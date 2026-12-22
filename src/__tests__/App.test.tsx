@@ -133,4 +133,44 @@ describe('RupeeFlow Mobile PWA UI & Auth Gate', () => {
     fireEvent.click(logLeakBtn);
     expect(screen.getByText(/Logged .* as Untracked Spend for today/i)).toBeInTheDocument();
   });
+
+  it('edits an existing expense in place, includes Day +2 plans in Tomorrow tab total, and toggles Yearly/Monthly History in Ledger', async () => {
+    vi.spyOn(supabaseMod, 'supabase', 'get').mockReturnValue(null);
+
+    render(<App />);
+    fireEvent.click(
+      await screen.findByRole('button', { name: /Continue Offline on This Device Only/i })
+    );
+    fireEvent.click(screen.getByRole('button', { name: /Preview Sample Month/i }));
+
+    // Edit existing expense in place via Pencil button
+    fireEvent.click(screen.getByRole('button', { name: /Edit Weekly groceries & produce/i }));
+    expect(screen.getByRole('heading', { name: /Edit Expense/i })).toBeInTheDocument();
+    const titleInput = screen.getByLabelText(/Item note/i);
+    fireEvent.change(titleInput, { target: { value: 'Fresh market groceries' } });
+    fireEvent.click(screen.getByRole('button', { name: /Update ₹/i }));
+    await waitFor(() => {
+      expect(screen.getByText(/Fresh market groceries/i)).toBeInTheDocument();
+    });
+
+    // Add a Day +2 planned expense and verify Tomorrow tab pill reflects combined upcoming total
+    fireEvent.click(screen.getByRole('button', { name: /Quick add expense or income/i }));
+    fireEvent.change(screen.getByLabelText(/Quick text/i), {
+      target: { value: '300 pharmacy refill' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /^Day \+2/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Plan ₹300/i }));
+
+    const tomorrowTab = screen.getByRole('button', { name: /Tomorrow/i });
+    expect(tomorrowTab).toHaveTextContent('₹750');
+    fireEvent.click(tomorrowTab);
+    expect(screen.getByText(/Pharmacy refill/i)).toBeInTheDocument();
+    expect(screen.getByText(/Planned from .* onward \(incl\. Day \+2\/later\)/i)).toBeInTheDocument();
+
+    // Check Yearly & Monthly History card in Ledger tab
+    fireEvent.click(screen.getByRole('button', { name: /^Ledger$/i }));
+    expect(screen.getByText(/Yearly & Monthly History/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /^By Year$/i }));
+    expect(screen.getByText(String(new Date().getFullYear()))).toBeInTheDocument();
+  });
 });

@@ -7,6 +7,7 @@ import {
   DashboardMetrics,
   ExpenseCategoryId,
   FinanceState,
+  PeriodHistorySummary,
   StreamSummary,
 } from '../types/finance';
 import { addDaysISO, daysBetweenInclusive, round2, toLocalDateISO } from './format';
@@ -350,10 +351,11 @@ export function computeDashboardMetrics(
   );
   const earliestDueBridge = pendingBridges[0];
 
-  // Yesterday / Today / Tomorrow Dates & Totals
+  // Yesterday / Today / Tomorrow / Day After Dates & Totals
   const todayDate = todayStr;
   const yesterdayDate = addDaysISO(todayStr, -1);
   const tomorrowDate = addDaysISO(todayStr, 1);
+  const dayAfterDate = addDaysISO(todayStr, 2);
 
   const yesterdaySpent = round2(
     spentExpenses
@@ -370,6 +372,16 @@ export function computeDashboardMetrics(
       .filter((e) => e.date === tomorrowDate)
       .reduce((s, e) => s + Math.max(0, e.amount), 0)
   );
+  const dayAfterPlanned = round2(
+    plannedExpenses
+      .filter((e) => e.date === dayAfterDate)
+      .reduce((s, e) => s + Math.max(0, e.amount), 0)
+  );
+  const upcomingPlannedTotal = round2(
+    plannedExpenses
+      .filter((e) => e.date >= tomorrowDate)
+      .reduce((s, e) => s + Math.max(0, e.amount), 0)
+  );
   const tomorrowPlannedNeeds = round2(
     plannedExpenses
       .filter((e) => e.bucket === 'needs')
@@ -378,6 +390,17 @@ export function computeDashboardMetrics(
   const tomorrowPlannedEnjoyment = round2(
     plannedExpenses
       .filter((e) => e.bucket === 'enjoyment')
+      .reduce((s, e) => s + Math.max(0, e.amount), 0)
+  );
+  // Only bank-funded planned items reduce bank Safe-to-Spend (planned Credit Card / Bridge items do not hit bank)
+  const tomorrowBankPlannedNeeds = round2(
+    plannedExpenses
+      .filter((e) => e.bucket === 'needs' && (e.fundingSource ?? 'bank') === 'bank')
+      .reduce((s, e) => s + Math.max(0, e.amount), 0)
+  );
+  const tomorrowBankPlannedEnjoyment = round2(
+    plannedExpenses
+      .filter((e) => e.bucket === 'enjoyment' && (e.fundingSource ?? 'bank') === 'bank')
       .reduce((s, e) => s + Math.max(0, e.amount), 0)
   );
 
@@ -394,8 +417,8 @@ export function computeDashboardMetrics(
   const dailySafeEnjoyment = round2(Math.max(0, remainingEnjoyment) / daysRemaining);
   const dailySafeTotal = round2(dailySafeNeeds + dailySafeEnjoyment);
 
-  const safeNeedsAfterTomorrow = Math.max(0, round2(remainingDailyNeeds - tomorrowPlannedNeeds));
-  const safeEnjoyAfterTomorrow = Math.max(0, round2(remainingEnjoyment - tomorrowPlannedEnjoyment));
+  const safeNeedsAfterTomorrow = Math.max(0, round2(remainingDailyNeeds - tomorrowBankPlannedNeeds));
+  const safeEnjoyAfterTomorrow = Math.max(0, round2(remainingEnjoyment - tomorrowBankPlannedEnjoyment));
   const dailySafeAfterTomorrow = round2(
     (safeNeedsAfterTomorrow + safeEnjoyAfterTomorrow) / daysRemaining
   );
@@ -546,11 +569,16 @@ export function computeDashboardMetrics(
     yesterdayDate,
     todayDate,
     tomorrowDate,
+    dayAfterDate,
     yesterdaySpent,
     todaySpent,
     tomorrowPlanned,
+    dayAfterPlanned,
+    upcomingPlannedTotal,
     tomorrowPlannedNeeds,
     tomorrowPlannedEnjoyment,
+    tomorrowBankPlannedNeeds,
+    tomorrowBankPlannedEnjoyment,
     daysRemaining,
     daysElapsed,
     totalCycleDays,
@@ -656,5 +684,118 @@ export function closeCurrentCycleAndSweep(
       state.cumulativeInvestedTotal + metrics.allocatedInvestmentTotal + metrics.sweepPreview.toInvestment
     ),
     closedCycles: [closedRecord, ...state.closedCycles],
+  };
+}
+
+function formatMonthLabel(periodKey: string): string {
+  const [y, m] = periodKey.split('-').map(Number);
+  if (!y || !m) return periodKey;
+  return new Date(y, m - 1, 1).toLocaleDateString('en-IN', {
+    month: 'short',
+    year: 'numeric',
+  });
+}
+
+export function computeHistoryRollups(state: FinanceState): {
+  byYear: PeriodHistorySummary[];
+  byMonth: PeriodHistorySummary[];
+} {
+  const allDeposits = [
+    ...state.deposits,
+    ...state.closedCycles.flatMap((c) => c.archivedDetails?.deposits ?? []),
+  ];
+  const allSpentExpenses = [
+    ...state.expenses,
+    ...state.closedCycles.flatMap((c) => c.archivedDetails?.expenses ?? []),
+  ].filter((e) => (e.entryStatus ?? 'spent') === 'spent');
+
+  const monthMap = new Map<string, PeriodHistorySummary>();
+  const yearMap = new Map<string, PeriodHistorySummary>();
+
+  const ensureEntry = (map: Map<string, PeriodHistorySummary>, key: string, label: string) => {
+    let entry = map.get(key);
+    if (!entry) {
+      entry = {
+        periodKey: key,
+        label,
+        income: 0,
+        spent: 0,
+        spentNeeds: 0,
+        spentEnjoyment: 0,
+        untracked: 0,
+        depositCount: 0,
+        expenseCount: 0,
+      };
+      map.set(key, entry);
+    }
+    return entry;
+  };
+
+  for (const dep of allDeposits) {
+    const yearKey = dep.date.slice(0, 4);
+    const monthKey = dep.date.slice(0, 7);
+    if (!/^\d{4}$/.test(yearKey) || !/^\d{4}-\d{2}$/.test(monthKey)) continue;
+    const yEntry = ensureEntry(yearMap, yearKey, yearKey);
+    const mEntry = ensureEntry(monthMap, monthKey, formatMonthLabel(monthKey));
+    yEntry.income = round2(yEntry.income + Math.max(0, dep.amount));
+    yEntry.depositCount += 1;
+    mEntry.income = round2(mEntry.income + Math.max(0, dep.amount));
+    mEntry.depositCount += 1;
+  }
+
+  for (const exp of allSpentExpenses) {
+    const yearKey = exp.date.slice(0, 4);
+    const monthKey = exp.date.slice(0, 7);
+    if (!/^\d{4}$/.test(yearKey) || !/^\d{4}-\d{2}$/.test(monthKey)) continue;
+    const amt = Math.max(0, exp.amount);
+    const yEntry = ensureEntry(yearMap, yearKey, yearKey);
+    const mEntry = ensureEntry(monthMap, monthKey, formatMonthLabel(monthKey));
+    yEntry.spent = round2(yEntry.spent + amt);
+    yEntry.expenseCount += 1;
+    mEntry.spent = round2(mEntry.spent + amt);
+    mEntry.expenseCount += 1;
+    if (exp.categoryId === 'untracked') {
+      yEntry.untracked = round2(yEntry.untracked + amt);
+      mEntry.untracked = round2(mEntry.untracked + amt);
+    } else if (exp.bucket === 'needs') {
+      yEntry.spentNeeds = round2(yEntry.spentNeeds + amt);
+      mEntry.spentNeeds = round2(mEntry.spentNeeds + amt);
+    } else {
+      yEntry.spentEnjoyment = round2(yEntry.spentEnjoyment + amt);
+      mEntry.spentEnjoyment = round2(mEntry.spentEnjoyment + amt);
+    }
+  }
+
+  // Fallback for legacy closed cycles that only stored summary totals (no archivedDetails),
+  // or archived cycles whose deposit list was left empty when a backdated expense was added
+  for (const closed of state.closedCycles) {
+    const refDate = closed.endDate || closed.startDate;
+    const yearKey = refDate.slice(0, 4);
+    const monthKey = refDate.slice(0, 7);
+    if (!/^\d{4}$/.test(yearKey) || !/^\d{4}-\d{2}$/.test(monthKey)) continue;
+
+    if (!closed.archivedDetails) {
+      const yEntry = ensureEntry(yearMap, yearKey, yearKey);
+      const mEntry = ensureEntry(monthMap, monthKey, formatMonthLabel(monthKey));
+      const totalSpent = round2(closed.spentNeeds + closed.spentEnjoyment);
+      yEntry.income = round2(yEntry.income + closed.totalIncome);
+      yEntry.spent = round2(yEntry.spent + totalSpent);
+      yEntry.spentNeeds = round2(yEntry.spentNeeds + closed.spentNeeds);
+      yEntry.spentEnjoyment = round2(yEntry.spentEnjoyment + closed.spentEnjoyment);
+      mEntry.income = round2(mEntry.income + closed.totalIncome);
+      mEntry.spent = round2(mEntry.spent + totalSpent);
+      mEntry.spentNeeds = round2(mEntry.spentNeeds + closed.spentNeeds);
+      mEntry.spentEnjoyment = round2(mEntry.spentEnjoyment + closed.spentEnjoyment);
+    } else if (closed.archivedDetails.deposits.length === 0 && closed.totalIncome > 0) {
+      const yEntry = ensureEntry(yearMap, yearKey, yearKey);
+      const mEntry = ensureEntry(monthMap, monthKey, formatMonthLabel(monthKey));
+      yEntry.income = round2(yEntry.income + closed.totalIncome);
+      mEntry.income = round2(mEntry.income + closed.totalIncome);
+    }
+  }
+
+  return {
+    byYear: Array.from(yearMap.values()).sort((a, b) => b.periodKey.localeCompare(a.periodKey)),
+    byMonth: Array.from(monthMap.values()).sort((a, b) => b.periodKey.localeCompare(a.periodKey)),
   };
 }

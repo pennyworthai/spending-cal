@@ -18,10 +18,12 @@ import {
 } from '../lib/format';
 import { parseQuickExpenseInput } from '../lib/parser';
 import {
+  ClosedCycleRecord,
   DashboardMetrics,
   EntryStatus,
   ExpenseBucket,
   ExpenseCategoryId,
+  ExpenseEntry,
   FundingSource,
   IncomeStream,
 } from '../types/finance';
@@ -31,6 +33,10 @@ interface QuickAddSheetProps {
   initialMode?: 'expense' | 'income';
   initialDate?: string;
   initialFundingSource?: FundingSource;
+  editingExpense?: ExpenseEntry | null;
+  activeCycleStartDate: string;
+  activeCycleLabel: string;
+  closedCycles: ClosedCycleRecord[];
   onClose: () => void;
   incomeStreams: IncomeStream[];
   metrics: DashboardMetrics;
@@ -43,7 +49,21 @@ interface QuickAddSheetProps {
     entryStatus: EntryStatus;
     fundingSource: FundingSource;
     creditDueDate?: string;
+    targetClosedCycleId?: string;
   }) => void;
+  onUpdateExpense: (
+    expenseId: string,
+    payload: {
+      amount: number;
+      title: string;
+      categoryId: ExpenseCategoryId;
+      bucket: ExpenseBucket;
+      date: string;
+      entryStatus: EntryStatus;
+      fundingSource: FundingSource;
+      creditDueDate?: string;
+    }
+  ) => void;
   onAddIncome: (payload: {
     amount: number;
     streamId: string;
@@ -59,10 +79,15 @@ export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
   initialMode = 'expense',
   initialDate,
   initialFundingSource = 'bank',
+  editingExpense = null,
+  activeCycleStartDate,
+  activeCycleLabel,
+  closedCycles,
   onClose,
   incomeStreams,
   metrics,
   onAddExpense,
+  onUpdateExpense,
   onAddIncome,
 }) => {
   const [mode, setMode] = useState<'expense' | 'income'>(initialMode);
@@ -79,6 +104,7 @@ export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
   const [creditDueDate, setCreditDueDate] = useState(() =>
     addDaysISO(toLocalDateISO(), 30)
   );
+  const [saveToArchiveCycle, setSaveToArchiveCycle] = useState(true);
 
   // Income state
   const activeStreams = useMemo(
@@ -93,19 +119,44 @@ export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
   const todayIso = metrics.todayDate;
   const yesterdayIso = metrics.yesterdayDate;
   const tomorrowIso = metrics.tomorrowDate;
+  const dayAfterIso = metrics.dayAfterDate;
+
+  const isEditing = Boolean(editingExpense);
 
   useEffect(() => {
-    if (open) {
-      setMode(initialMode);
-      setExpenseDate(initialDate ?? todayIso);
-      setIncomeDate(todayIso);
-      setFundingSource(initialFundingSource);
-      setCreditDueDate(addDaysISO(todayIso, 30));
-      if (activeStreams.length && !activeStreams.some((s) => s.id === streamId)) {
-        setStreamId(activeStreams[0].id);
-      }
+    if (!open) return;
+    if (editingExpense) {
+      setMode('expense');
+      setQuickText('');
+      setAmountStr(String(editingExpense.amount));
+      setTitle(editingExpense.title);
+      setCategoryId(editingExpense.categoryId);
+      setBucket(editingExpense.bucket);
+      setManualBucketLocked(true);
+      setExpenseDate(editingExpense.date);
+      setFundingSource(editingExpense.fundingSource ?? 'bank');
+      setCreditDueDate(editingExpense.creditDueDate || addDaysISO(editingExpense.date, 30));
+      setSaveToArchiveCycle(true);
+      return;
     }
-  }, [open, initialMode, initialDate, initialFundingSource, todayIso, activeStreams, streamId]);
+    setMode(initialMode);
+    setQuickText('');
+    setAmountStr('');
+    setTitle('');
+    setCategoryId('groceries');
+    setBucket('needs');
+    setManualBucketLocked(false);
+    setExpenseDate(initialDate ?? todayIso);
+    setIncomeDate(todayIso);
+    setFundingSource(initialFundingSource);
+    setCreditDueDate(addDaysISO(todayIso, 30));
+    setSaveToArchiveCycle(true);
+    if (activeStreams.length) {
+      setStreamId((curr) =>
+        activeStreams.some((s) => s.id === curr) ? curr : activeStreams[0].id
+      );
+    }
+  }, [open, editingExpense, initialMode, initialDate, initialFundingSource, todayIso, activeStreams]);
 
   useEffect(() => {
     if (!open) return;
@@ -128,6 +179,14 @@ export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
 
   const isFutureDate = expenseDate > todayIso;
   const entryStatus: EntryStatus = isFutureDate ? 'planned' : 'spent';
+  const isBeforeActiveCycle = expenseDate < activeCycleStartDate;
+  const matchingClosedCycle = useMemo(
+    () =>
+      !isEditing && isBeforeActiveCycle
+        ? closedCycles.find((c) => expenseDate >= c.startDate && expenseDate <= c.endDate)
+        : undefined,
+    [isEditing, isBeforeActiveCycle, closedCycles, expenseDate]
+  );
 
   const handleQuickTextChange = (value: string) => {
     setQuickText(value);
@@ -187,7 +246,7 @@ export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
     e.preventDefault();
     if (parsedAmount <= 0) return;
     const finalTitle = title.trim() || getCategoryMeta(categoryId).label;
-    onAddExpense({
+    const payload = {
       amount: parsedAmount,
       title: finalTitle,
       categoryId,
@@ -196,7 +255,17 @@ export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
       entryStatus,
       fundingSource,
       creditDueDate: fundingSource !== 'bank' ? creditDueDate : undefined,
-    });
+    };
+
+    if (editingExpense) {
+      onUpdateExpense(editingExpense.id, payload);
+    } else {
+      onAddExpense({
+        ...payload,
+        targetClosedCycleId:
+          matchingClosedCycle && saveToArchiveCycle ? matchingClosedCycle.id : undefined,
+      });
+    }
     setQuickText('');
     setAmountStr('');
     setTitle('');
@@ -235,11 +304,19 @@ export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
 
   if (!open) return null;
 
+  const previousAmountInSameBucket =
+    editingExpense &&
+    (editingExpense.entryStatus ?? 'spent') === 'spent' &&
+    (editingExpense.fundingSource ?? 'bank') === 'bank' &&
+    editingExpense.bucket === bucket
+      ? editingExpense.amount
+      : 0;
+
   const projectedRemaining =
-    fundingSource === 'bank' && entryStatus === 'spent'
+    fundingSource === 'bank' && entryStatus === 'spent' && !(matchingClosedCycle && saveToArchiveCycle)
       ? bucket === 'needs'
-        ? round2(metrics.remainingDailyNeeds - parsedAmount)
-        : round2(metrics.remainingEnjoyment - parsedAmount)
+        ? round2(metrics.remainingDailyNeeds + previousAmountInSameBucket - parsedAmount)
+        : round2(metrics.remainingEnjoyment + previousAmountInSameBucket - parsedAmount)
       : bucket === 'needs'
         ? metrics.remainingDailyNeeds
         : metrics.remainingEnjoyment;
@@ -260,28 +337,32 @@ export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
 
         {/* Header + Mode Switch */}
         <div className="mb-3 flex items-center justify-between gap-2">
-          <div className="flex flex-1 rounded-2xl bg-slate-100 p-1">
-            <button
-              type="button"
-              onClick={() => setMode('expense')}
-              className={`pressable flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-xl text-sm font-semibold ${
-                mode === 'expense' ? 'bg-white text-slate-950 shadow-sm' : 'text-slate-600'
-              }`}
-            >
-              <ArrowUpRight className="h-4 w-4 text-rose-600" />
-              Log Expense
-            </button>
-            <button
-              type="button"
-              onClick={() => setMode('income')}
-              className={`pressable flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-xl text-sm font-semibold ${
-                mode === 'income' ? 'bg-white text-slate-950 shadow-sm' : 'text-slate-600'
-              }`}
-            >
-              <ArrowDownLeft className="h-4 w-4 text-emerald-700" />
-              Log Income
-            </button>
-          </div>
+          {isEditing ? (
+            <h2 className="flex-1 text-base font-bold text-slate-950">Edit Expense</h2>
+          ) : (
+            <div className="flex flex-1 rounded-2xl bg-slate-100 p-1">
+              <button
+                type="button"
+                onClick={() => setMode('expense')}
+                className={`pressable flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-xl text-sm font-semibold ${
+                  mode === 'expense' ? 'bg-white text-slate-950 shadow-sm' : 'text-slate-600'
+                }`}
+              >
+                <ArrowUpRight className="h-4 w-4 text-rose-600" />
+                Log Expense
+              </button>
+              <button
+                type="button"
+                onClick={() => setMode('income')}
+                className={`pressable flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-xl text-sm font-semibold ${
+                  mode === 'income' ? 'bg-white text-slate-950 shadow-sm' : 'text-slate-600'
+                }`}
+              >
+                <ArrowDownLeft className="h-4 w-4 text-emerald-700" />
+                Log Income
+              </button>
+            </div>
+          )}
           <button
             type="button"
             onClick={onClose}
@@ -294,35 +375,74 @@ export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
 
         {mode === 'expense' ? (
           <form onSubmit={handleSubmitExpense} className="space-y-3">
-            {/* Yesterday / Today / Tomorrow Quick Date Pills */}
-            <div className="grid grid-cols-3 gap-1.5">
+            {/* Yesterday / Today / Tomorrow / Day After Quick Date Pills */}
+            <div className="grid grid-cols-4 gap-1.5">
               {(
                 [
-                  [yesterdayIso, `Yesterday (${formatDateShort(yesterdayIso)})`],
-                  [todayIso, `Today (${formatDateShort(todayIso)})`],
-                  [tomorrowIso, `Tomorrow (${formatDateShort(tomorrowIso)})`],
+                  [yesterdayIso, 'Yest', formatDateShort(yesterdayIso)],
+                  [todayIso, 'Today', formatDateShort(todayIso)],
+                  [tomorrowIso, 'Tmrw', formatDateShort(tomorrowIso)],
+                  [dayAfterIso, 'Day +2', formatDateShort(dayAfterIso)],
                 ] as const
-              ).map(([dIso, label]) => (
+              ).map(([dIso, shortTitle, dateLbl]) => (
                 <button
                   key={dIso}
                   type="button"
                   onClick={() => setExpenseDate(dIso)}
-                  className={`pressable min-h-[38px] rounded-xl px-2 text-[11px] font-semibold ${
+                  className={`pressable min-h-[42px] rounded-xl px-1.5 py-1 text-center text-[11px] leading-tight font-semibold ${
                     expenseDate === dIso
-                      ? dIso === tomorrowIso
+                      ? dIso > todayIso
                         ? 'bg-rose-700 text-white'
                         : 'bg-slate-900 text-white'
                       : 'bg-slate-100 text-slate-700'
                   }`}
                 >
-                  {label}
+                  <div>{shortTitle}</div>
+                  <div className="text-[10px] opacity-80">{dateLbl}</div>
                 </button>
               ))}
             </div>
 
             {isFutureDate && (
               <div className="rounded-xl bg-rose-50 px-3 py-2 text-[11px] font-medium text-rose-900">
-                Planned for {formatDateShort(expenseDate)} — reserves safely from Tomorrow’s buffer without marking it spent today.
+                Planned for {formatDateShort(expenseDate)} — reserves safely without marking it spent today.
+              </div>
+            )}
+
+            {!isEditing && isBeforeActiveCycle && (
+              <div className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-950">
+                {matchingClosedCycle ? (
+                  <div className="space-y-1.5">
+                    <div>
+                      <strong>{formatDateShort(expenseDate)}</strong> belongs to archived{' '}
+                      <strong>{matchingClosedCycle.label}</strong>.
+                    </div>
+                    <div className="flex gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setSaveToArchiveCycle(true)}
+                        className={`rounded-lg px-2.5 py-1 font-semibold ${
+                          saveToArchiveCycle ? 'bg-amber-800 text-white' : 'bg-white text-slate-700'
+                        }`}
+                      >
+                        Save to Archive
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSaveToArchiveCycle(false)}
+                        className={`rounded-lg px-2.5 py-1 font-semibold ${
+                          !saveToArchiveCycle ? 'bg-slate-900 text-white' : 'bg-white text-slate-700'
+                        }`}
+                      >
+                        Add to {activeCycleLabel}
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div>
+                    <strong>{formatDateShort(expenseDate)}</strong> is before {activeCycleLabel} (starts {formatDateShort(activeCycleStartDate)}). It will be filed under its exact date in Ledger &amp; Yearly History.
+                  </div>
+                )}
               </div>
             )}
 
@@ -558,10 +678,14 @@ export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
               disabled={parsedAmount <= 0}
               className="pressable min-h-[52px] w-full rounded-2xl bg-slate-950 text-base font-semibold text-white shadow-sm disabled:cursor-not-allowed disabled:opacity-40"
             >
-              {isFutureDate ? 'Plan' : 'Save'}{' '}
+              {isEditing ? 'Update' : isFutureDate ? 'Plan' : 'Save'}{' '}
               {parsedAmount > 0 ? formatINR(parsedAmount) : 'Expense'} to{' '}
               {bucket === 'needs' ? 'Needs (50%)' : 'Enjoyment (10%)'}
-              {fundingSource === 'credit_card' ? ' · Credit Card' : ''}
+              {fundingSource === 'credit_card'
+                ? ' · Credit Card'
+                : fundingSource === 'emergency_bridge'
+                  ? ' · Emg. Bridge'
+                  : ''}
             </button>
           </form>
         ) : (

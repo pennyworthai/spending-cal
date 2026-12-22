@@ -9,6 +9,7 @@ import {
   CreditCard,
   Flame,
   Moon,
+  Pencil,
   PieChart,
   Plus,
   ShieldCheck,
@@ -25,6 +26,7 @@ import {
 import {
   DashboardMetrics,
   ExpenseBucket,
+  ExpenseEntry,
   FinanceState,
   FundingSource,
 } from '../types/finance';
@@ -44,6 +46,7 @@ interface HomeViewProps {
   onLoadDemo: () => void;
   onToggleBillPaid: (billId: string) => void;
   onToggleExpenseBucket: (expenseId: string, nextBucket: ExpenseBucket) => void;
+  onEditExpense: (expense: ExpenseEntry) => void;
   onConfirmPlannedExpense: (expenseId: string) => void;
   onDeleteExpense: (expenseId: string) => void;
   onToggleNoSpendDate: (dateStr: string) => void;
@@ -62,6 +65,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
   onLoadDemo,
   onToggleBillPaid,
   onToggleExpenseBucket,
+  onEditExpense,
   onConfirmPlannedExpense,
   onDeleteExpense,
   onToggleNoSpendDate,
@@ -192,15 +196,34 @@ export const HomeView: React.FC<HomeViewProps> = ({
             </span>
           </div>
 
-          {metrics.tomorrowPlanned > 0 && (
-            <div className="mt-2 inline-flex items-center gap-1.5 rounded-full bg-rose-50 px-2.5 py-1 text-[11px] font-medium text-rose-900">
-              Safe Today after Tomorrow’s plans:{' '}
-              <strong>
-                <MoneyText amount={metrics.dailySafeAfterTomorrow} privacyBlur={privacy} />
-                /day
-              </strong>
-            </div>
-          )}
+          {metrics.upcomingPlannedTotal > 0 &&
+            (metrics.tomorrowBankPlannedNeeds + metrics.tomorrowBankPlannedEnjoyment > 0 ? (
+              <div className="mt-2 inline-flex flex-wrap items-center gap-1 rounded-full bg-rose-50 px-2.5 py-1 text-[11px] font-medium text-rose-900">
+                <span>Safe Today after upcoming bank plans:</span>
+                <strong>
+                  <MoneyText amount={metrics.dailySafeAfterTomorrow} privacyBlur={privacy} />
+                  /day
+                </strong>
+                {metrics.upcomingPlannedTotal > metrics.tomorrowPlanned && (
+                  <span className="text-[10px] text-rose-700">
+                    (incl.{' '}
+                    <MoneyText
+                      amount={metrics.upcomingPlannedTotal - metrics.tomorrowPlanned}
+                      privacyBlur={privacy}
+                    />{' '}
+                    Day +2/later)
+                  </span>
+                )}
+              </div>
+            ) : (
+              <div className="mt-2 inline-flex flex-wrap items-center gap-1 rounded-full bg-amber-50 px-2.5 py-1 text-[11px] font-medium text-amber-900">
+                <span>Upcoming Card/Bridge plans:</span>
+                <strong>
+                  <MoneyText amount={metrics.upcomingPlannedTotal} privacyBlur={privacy} />
+                </strong>
+                <span className="text-[10px] text-amber-800">(bank cash untouched)</span>
+              </div>
+            ))}
         </div>
 
         {/* ₹0 Dry-Spell / Zero Bank Cash Mode */}
@@ -346,7 +369,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
             [
               ['yesterday', 'Yesterday', metrics.yesterdayDate, metrics.yesterdaySpent],
               ['today', 'Today', metrics.todayDate, metrics.todaySpent],
-              ['tomorrow', 'Tomorrow', metrics.tomorrowDate, metrics.tomorrowPlanned],
+              ['tomorrow', 'Tomorrow', metrics.tomorrowDate, metrics.upcomingPlannedTotal],
             ] as const
           ).map(([key, title, dIso, total]) => {
             const active = dayFocus === key;
@@ -380,7 +403,9 @@ export const HomeView: React.FC<HomeViewProps> = ({
             </h3>
             <p className="text-[11px] text-slate-500">
               {dayFocus === 'tomorrow'
-                ? 'Planned items reserve safely until tomorrow arrives'
+                ? metrics.upcomingPlannedTotal > metrics.tomorrowPlanned
+                  ? `Planned from ${formatDateShort(metrics.tomorrowDate)} onward (incl. Day +2/later)`
+                  : 'Planned items reserve safely until tomorrow arrives'
                 : isFocusedNoSpend
                   ? 'Marked as ₹0 Spend Day'
                   : `${focusedExpenses.length} item(s) logged`}
@@ -473,6 +498,11 @@ export const HomeView: React.FC<HomeViewProps> = ({
                           Card{exp.creditDueDate ? ` · Due ${formatDateShort(exp.creditDueDate)}` : ''}
                         </span>
                       )}
+                      {exp.fundingSource === 'emergency_bridge' && (
+                        <span className="rounded-full bg-amber-100 px-2 py-0.5 font-semibold text-amber-900">
+                          Emg. Bridge{exp.creditDueDate ? ` · Due ${formatDateShort(exp.creditDueDate)}` : ''}
+                        </span>
+                      )}
                       {exp.entryStatus === 'planned' ? (
                         <span className="rounded-full bg-rose-50 px-2 py-0.5 font-semibold text-rose-700">
                           Planned ({formatDateShort(exp.date)})
@@ -496,6 +526,14 @@ export const HomeView: React.FC<HomeViewProps> = ({
                     <span className="text-sm font-semibold text-slate-950">
                       -<MoneyText amount={exp.amount} privacyBlur={privacy} />
                     </span>
+                    <button
+                      type="button"
+                      aria-label={`Edit ${exp.title}`}
+                      onClick={() => onEditExpense(exp)}
+                      className="pressable flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-800"
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                    </button>
                     {exp.entryStatus === 'planned' && (
                       <button
                         type="button"

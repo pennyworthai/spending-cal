@@ -10,6 +10,7 @@ import {
   Download,
   Lock,
   LogOut,
+  Pencil,
   Plus,
   RefreshCw,
   RotateCcw,
@@ -17,7 +18,7 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
-import { getCategoryMeta } from '../lib/calculator';
+import { computeHistoryRollups, getCategoryMeta } from '../lib/calculator';
 import { buildBackupJson, buildTransactionsCsv, parseImportedBackup } from '../lib/export';
 import {
   addDaysISO,
@@ -31,6 +32,7 @@ import {
   DashboardMetrics,
   EntryStatus,
   ExpenseBucket,
+  ExpenseEntry,
   FinanceState,
   FundingSource,
 } from '../types/finance';
@@ -48,6 +50,7 @@ interface LedgerViewProps {
   onClearPin: () => void;
   onLockNow: () => void;
   onToggleExpenseBucket: (expenseId: string, nextBucket: ExpenseBucket) => void;
+  onEditExpense: (expense: ExpenseEntry) => void;
   onConfirmPlannedExpense: (expenseId: string) => void;
   onDeleteExpense: (expenseId: string) => void;
   onDeleteDeposit: (depositId: string) => void;
@@ -83,6 +86,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
   onClearPin,
   onLockNow,
   onToggleExpenseBucket,
+  onEditExpense,
   onConfirmPlannedExpense,
   onDeleteExpense,
   onDeleteDeposit,
@@ -115,6 +119,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
   const [confirmSweep, setConfirmSweep] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
   const [expandedArchiveId, setExpandedArchiveId] = useState<string | null>(null);
+  const [historyMode, setHistoryMode] = useState<'month' | 'year'>('month');
   const [pinInput, setPinInput] = useState('');
   const [showPinForm, setShowPinForm] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
@@ -124,6 +129,13 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
     () => new Map(state.incomeStreams.map((s) => [s.id, s.name])),
     [state.incomeStreams]
   );
+
+  const expenseById = useMemo(
+    () => new Map(state.expenses.map((e) => [e.id, e])),
+    [state.expenses]
+  );
+
+  const historyRollups = useMemo(() => computeHistoryRollups(state), [state]);
 
   // Build grouped day-by-day items with clear dates & daily spent totals
   const groupedDays = useMemo(() => {
@@ -622,6 +634,11 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
                               Card
                             </span>
                           )}
+                          {item.kind === 'expense' && item.fundingSource === 'emergency_bridge' && (
+                            <span className="shrink-0 rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-900">
+                              Emg. Bridge
+                            </span>
+                          )}
                         </div>
                         <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
                           <span>{item.subtitle}</span>
@@ -669,6 +686,19 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
                               : '-'}
                           <MoneyText amount={item.amount} privacyBlur={privacy} />
                         </span>
+                        {item.kind === 'expense' && (
+                          <button
+                            type="button"
+                            aria-label={`Edit ${item.title}`}
+                            onClick={() => {
+                              const found = expenseById.get(item.id);
+                              if (found) onEditExpense(found);
+                            }}
+                            className="pressable flex h-8 w-8 items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100 hover:text-slate-800"
+                          >
+                            <Pencil className="h-3.5 w-3.5" />
+                          </button>
+                        )}
                         <button
                           type="button"
                           aria-label={`Delete ${item.title}`}
@@ -796,6 +826,81 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
         )}
       </section>
 
+      {/* Yearly & Monthly History Rollup */}
+      {(historyRollups.byMonth.length > 0 || historyRollups.byYear.length > 0) && (
+        <section className="frosted-card rounded-3xl p-4">
+          <div className="mb-3 flex items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-semibold text-slate-950">Yearly & Monthly History</h2>
+              <p className="text-xs text-slate-500">
+                Active cycle + archived months combined
+              </p>
+            </div>
+            <div className="grid grid-cols-2 rounded-xl bg-slate-100 p-0.5 text-[11px] font-semibold">
+              <button
+                type="button"
+                onClick={() => setHistoryMode('month')}
+                className={`rounded-lg px-2.5 py-1 ${
+                  historyMode === 'month' ? 'bg-white text-slate-950 shadow-xs' : 'text-slate-600'
+                }`}
+              >
+                By Month
+              </button>
+              <button
+                type="button"
+                onClick={() => setHistoryMode('year')}
+                className={`rounded-lg px-2.5 py-1 ${
+                  historyMode === 'year' ? 'bg-white text-slate-950 shadow-xs' : 'text-slate-600'
+                }`}
+              >
+                By Year
+              </button>
+            </div>
+          </div>
+
+          <div className="space-y-2">
+            {(historyMode === 'month' ? historyRollups.byMonth : historyRollups.byYear).map(
+              (row) => (
+                <div key={row.periodKey} className="rounded-2xl bg-slate-50 p-3 text-xs">
+                  <div className="flex items-center justify-between font-semibold text-slate-900">
+                    <span>{row.label}</span>
+                    <span className="tabular-nums text-emerald-700">
+                      +<MoneyText amount={row.income} privacyBlur={privacy} />
+                    </span>
+                  </div>
+                  <div className="mt-1.5 grid grid-cols-2 gap-x-3 gap-y-1 text-[11px] text-slate-600">
+                    <div className="flex justify-between">
+                      <span>Spent</span>
+                      <span className="tabular-nums font-semibold text-slate-900">
+                        <MoneyText amount={row.spent} privacyBlur={privacy} />
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span>Needs</span>
+                      <span className="tabular-nums font-medium text-blue-700">
+                        <MoneyText amount={row.spentNeeds} privacyBlur={privacy} />
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span>Enjoy</span>
+                      <span className="tabular-nums font-medium text-rose-700">
+                        <MoneyText amount={row.spentEnjoyment} privacyBlur={privacy} />
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span>Untracked</span>
+                      <span className="tabular-nums font-medium text-amber-800">
+                        <MoneyText amount={row.untracked} privacyBlur={privacy} />
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              )
+            )}
+          </div>
+        </section>
+      )}
+
       {/* Month-End Close & Sweep + Daily/Monthly History Archive */}
       <section className="frosted-card rounded-3xl p-4">
         <div className="flex items-start gap-2.5">
@@ -897,16 +1002,46 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
                         <div className="text-[11px] font-medium text-slate-600">
                           {dailyDeposits.length} deposit(s) · {dailyExpenses.length} expense(s)
                         </div>
-                        {dailyExpenses.slice(0, 15).map((exp) => (
-                          <div key={exp.id} className="flex justify-between text-[11px] text-slate-700">
-                            <span className="truncate pr-2">
-                              {formatDateShort(exp.date)} · {exp.title} ({exp.bucket})
-                            </span>
-                            <span className="font-semibold">
-                              -<MoneyText amount={exp.amount} privacyBlur={privacy} />
-                            </span>
+                        {dailyDeposits.length > 0 && (
+                          <div className="space-y-1 pt-1">
+                            <div className="text-[10px] font-semibold uppercase tracking-wide text-emerald-700">
+                              Deposits
+                            </div>
+                            {[...dailyDeposits]
+                              .sort((a, b) => b.date.localeCompare(a.date))
+                              .map((dep) => (
+                                <div key={dep.id} className="flex justify-between text-[11px] text-emerald-800">
+                                  <span className="truncate pr-2">
+                                    {formatDateShort(dep.date)} ·{' '}
+                                    {streamMap.get(dep.streamId) ?? 'Income'}
+                                    {dep.note ? ` — ${dep.note}` : ''}
+                                  </span>
+                                  <span className="tabular-nums font-semibold">
+                                    +<MoneyText amount={dep.amount} privacyBlur={privacy} />
+                                  </span>
+                                </div>
+                              ))}
                           </div>
-                        ))}
+                        )}
+                        {dailyExpenses.length > 0 && (
+                          <div className="space-y-1 pt-1">
+                            <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+                              Expenses
+                            </div>
+                            {[...dailyExpenses]
+                              .sort((a, b) => b.date.localeCompare(a.date))
+                              .map((exp) => (
+                                <div key={exp.id} className="flex justify-between text-[11px] text-slate-700">
+                                  <span className="truncate pr-2">
+                                    {formatDateShort(exp.date)} · {exp.title} ({exp.bucket})
+                                  </span>
+                                  <span className="tabular-nums font-semibold">
+                                    -<MoneyText amount={exp.amount} privacyBlur={privacy} />
+                                  </span>
+                                </div>
+                              ))}
+                          </div>
+                        )}
                       </div>
                     )}
                   </div>

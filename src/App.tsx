@@ -16,7 +16,7 @@ import {
   normalizeStateUuids,
   syncFinanceStateToCloud,
 } from './lib/cloudSync';
-import { addDaysISO, generateUuid } from './lib/format';
+import { addDaysISO, generateUuid, round2, toLocalDateISO } from './lib/format';
 import {
   clearPinPasscode,
   hasPinConfigured,
@@ -36,6 +36,7 @@ import {
   EntryStatus,
   ExpenseBucket,
   ExpenseCategoryId,
+  ExpenseEntry,
   FinanceState,
   FundingSource,
   InvestmentAsset,
@@ -63,10 +64,12 @@ export function App() {
   const [pinUnlocked, setPinUnlocked] = useState(() => !hasPinConfigured(storageScope));
 
   const [activeTab, setActiveTab] = useState<NavTab>('home');
+  const [todayStr, setTodayStr] = useState(() => toLocalDateISO());
   const [quickAddOpen, setQuickAddOpen] = useState(false);
   const [quickAddMode, setQuickAddMode] = useState<'expense' | 'income'>('expense');
   const [quickAddDate, setQuickAddDate] = useState<string | undefined>(undefined);
   const [quickAddFunding, setQuickAddFunding] = useState<FundingSource>('bank');
+  const [editingExpense, setEditingExpense] = useState<ExpenseEntry | null>(null);
   const [nightlyOpen, setNightlyOpen] = useState(false);
   const [isOffline, setIsOffline] = useState(() => !navigator.onLine);
   const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
@@ -220,16 +223,53 @@ export function App() {
     };
   }, [sbClient, session?.user, performCloudSync]);
 
-  const metrics = useMemo(() => computeDashboardMetrics(state), [state]);
+  useEffect(() => {
+    const syncToday = () => {
+      const nowIso = toLocalDateISO();
+      setTodayStr((prev) => (prev === nowIso ? prev : nowIso));
+    };
+
+    const now = new Date();
+    const nextMidnight = new Date(
+      now.getFullYear(),
+      now.getMonth(),
+      now.getDate() + 1,
+      0,
+      0,
+      1
+    );
+    const delayMs = Math.max(1000, nextMidnight.getTime() - now.getTime());
+    const timer = window.setTimeout(syncToday, delayMs);
+
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') syncToday();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [todayStr]);
+
+  const metrics = useMemo(() => computeDashboardMetrics(state, todayStr), [state, todayStr]);
 
   const openQuickAdd = (
     mode: 'expense' | 'income' = 'expense',
     dateStr?: string,
     funding: FundingSource = 'bank'
   ) => {
+    setEditingExpense(null);
     setQuickAddMode(mode);
     setQuickAddDate(dateStr);
     setQuickAddFunding(funding);
+    setQuickAddOpen(true);
+  };
+
+  const openEditExpense = (expense: ExpenseEntry) => {
+    setEditingExpense(expense);
+    setQuickAddMode('expense');
+    setQuickAddDate(expense.date);
+    setQuickAddFunding(expense.fundingSource ?? 'bank');
     setQuickAddOpen(true);
   };
 
@@ -257,19 +297,39 @@ export function App() {
     entryStatus?: EntryStatus;
     fundingSource?: FundingSource;
     creditDueDate?: string;
+    targetClosedCycleId?: string;
   }) => {
     const expId = generateUuid();
     const nowIso = new Date().toISOString();
     const funding = payload.fundingSource ?? 'bank';
     const status = payload.entryStatus ?? 'spent';
+    const bridgeSource: BridgeSource | null =
+      funding === 'credit_card'
+        ? 'credit_card'
+        : funding === 'emergency_bridge'
+          ? 'emergency_shield'
+          : null;
+
+    const newExpense: ExpenseEntry = {
+      id: expId,
+      amount: payload.amount,
+      title: payload.title,
+      categoryId: payload.categoryId,
+      bucket: payload.bucket,
+      date: payload.date,
+      entryStatus: status,
+      fundingSource: funding,
+      creditDueDate: payload.creditDueDate,
+      createdAt: nowIso,
+    };
 
     setState((prev) => {
       const nextBridges =
-        funding === 'credit_card' && status === 'spent'
+        bridgeSource && status === 'spent'
           ? [
               {
                 id: generateUuid(),
-                source: 'credit_card' as BridgeSource,
+                source: bridgeSource,
                 label: payload.title,
                 amount: payload.amount,
                 borrowedDate: payload.date,
@@ -282,23 +342,125 @@ export function App() {
             ]
           : prev.bridges ?? [];
 
+      if (payload.targetClosedCycleId) {
+        const exists = prev.closedCycles.some((c) => c.id === payload.targetClosedCycleId);
+        if (exists) {
+          return {
+            ...prev,
+            closedCycles: prev.closedCycles.map((c) => {
+              if (c.id !== payload.targetClosedCycleId) return c;
+              const prevDetails = c.archivedDetails ?? { deposits: [], expenses: [] };
+              const addNeeds =
+                status === 'spent' && payload.bucket === 'needs' ? payload.amount : 0;
+              const addEnjoy =
+                status === 'spent' && payload.bucket === 'enjoyment' ? payload.amount : 0;
+              return {
+                ...c,
+                spentNeeds: round2(c.spentNeeds + addNeeds),
+                spentEnjoyment: round2(c.spentEnjoyment + addEnjoy),
+                archivedDetails: {
+                  ...prevDetails,
+                  expenses: [newExpense, ...prevDetails.expenses],
+                },
+              };
+            }),
+            bridges: nextBridges,
+          };
+        }
+      }
+
       return {
         ...prev,
-        expenses: [
-          {
-            id: expId,
-            amount: payload.amount,
-            title: payload.title,
-            categoryId: payload.categoryId,
-            bucket: payload.bucket,
-            date: payload.date,
-            entryStatus: status,
-            fundingSource: funding,
-            creditDueDate: payload.creditDueDate,
-            createdAt: nowIso,
-          },
-          ...prev.expenses,
-        ],
+        expenses: [newExpense, ...prev.expenses],
+        bridges: nextBridges,
+        noSpendDates:
+          status === 'spent'
+            ? (prev.noSpendDates ?? []).filter((d) => d !== payload.date)
+            : prev.noSpendDates ?? [],
+      };
+    });
+  };
+
+  const handleUpdateExpense = (
+    expenseId: string,
+    payload: {
+      amount: number;
+      title: string;
+      categoryId: ExpenseCategoryId;
+      bucket: ExpenseBucket;
+      date: string;
+      entryStatus: EntryStatus;
+      fundingSource: FundingSource;
+      creditDueDate?: string;
+    }
+  ) => {
+    const nowIso = new Date().toISOString();
+    const funding = payload.fundingSource ?? 'bank';
+    const status = payload.entryStatus ?? 'spent';
+    const bridgeSource: BridgeSource | null =
+      funding === 'credit_card'
+        ? 'credit_card'
+        : funding === 'emergency_bridge'
+          ? 'emergency_shield'
+          : null;
+
+    setState((prev) => {
+      const existingBridges = prev.bridges ?? [];
+      const linkedBridge = existingBridges.find((b) => b.expenseId === expenseId);
+      let nextBridges = existingBridges;
+
+      if (bridgeSource && status === 'spent') {
+        const dueDate = payload.creditDueDate || addDaysISO(payload.date, 30);
+        if (linkedBridge) {
+          nextBridges = existingBridges.map((b) =>
+            b.expenseId === expenseId
+              ? {
+                  ...b,
+                  source: bridgeSource,
+                  label: payload.title,
+                  amount: payload.amount,
+                  borrowedDate: payload.date,
+                  dueDate,
+                }
+              : b
+          );
+        } else {
+          nextBridges = [
+            {
+              id: generateUuid(),
+              source: bridgeSource,
+              label: payload.title,
+              amount: payload.amount,
+              borrowedDate: payload.date,
+              dueDate,
+              repaid: false,
+              expenseId,
+              createdAt: nowIso,
+            },
+            ...existingBridges,
+          ];
+        }
+      } else if (linkedBridge) {
+        nextBridges = existingBridges.filter((b) => b.expenseId !== expenseId);
+      }
+
+      return {
+        ...prev,
+        expenses: prev.expenses.map((e) =>
+          e.id === expenseId
+            ? {
+                ...e,
+                amount: payload.amount,
+                title: payload.title,
+                categoryId: payload.categoryId,
+                bucket: payload.bucket,
+                date: payload.date,
+                entryStatus: status,
+                fundingSource: funding,
+                creditDueDate: funding !== 'bank' ? payload.creditDueDate : undefined,
+              }
+            : e
+        ),
         bridges: nextBridges,
         noSpendDates:
           status === 'spent'
@@ -348,17 +510,26 @@ export function App() {
   const handleConfirmPlannedExpense = (expenseId: string) => {
     setState((prev) => {
       const target = prev.expenses.find((e) => e.id === expenseId);
+      if (!target) return prev;
       const nowIso = new Date().toISOString();
+      const effectiveDate = target.date > todayStr ? todayStr : target.date;
+      const bridgeSource: BridgeSource | null =
+        target.fundingSource === 'credit_card'
+          ? 'credit_card'
+          : target.fundingSource === 'emergency_bridge'
+            ? 'emergency_shield'
+            : null;
+      const hasExistingBridge = (prev.bridges ?? []).some((b) => b.expenseId === target.id);
       const extraBridge =
-        target && target.fundingSource === 'credit_card'
+        bridgeSource && !hasExistingBridge
           ? [
               {
                 id: generateUuid(),
-                source: 'credit_card' as BridgeSource,
+                source: bridgeSource,
                 label: target.title,
                 amount: target.amount,
-                borrowedDate: target.date,
-                dueDate: target.creditDueDate || addDaysISO(target.date, 30),
+                borrowedDate: effectiveDate,
+                dueDate: target.creditDueDate || addDaysISO(effectiveDate, 30),
                 repaid: false,
                 expenseId: target.id,
                 createdAt: nowIso,
@@ -369,9 +540,10 @@ export function App() {
       return {
         ...prev,
         expenses: prev.expenses.map((e) =>
-          e.id === expenseId ? { ...e, entryStatus: 'spent' } : e
+          e.id === expenseId ? { ...e, entryStatus: 'spent', date: effectiveDate } : e
         ),
         bridges: [...extraBridge, ...(prev.bridges ?? [])],
+        noSpendDates: (prev.noSpendDates ?? []).filter((d) => d !== effectiveDate),
       };
     });
   };
@@ -591,7 +763,7 @@ export function App() {
   };
 
   const handleCloseCycleSweep = () => {
-    setState((prev) => closeCurrentCycleAndSweep(prev));
+    setState((prev) => closeCurrentCycleAndSweep(prev, undefined, todayStr));
   };
 
   const handleResetAll = async () => {
@@ -730,6 +902,7 @@ export function App() {
             onLoadDemo={() => setState(createSampleDemoState())}
             onToggleBillPaid={handleToggleBillPaid}
             onToggleExpenseBucket={handleToggleExpenseBucket}
+            onEditExpense={openEditExpense}
             onConfirmPlannedExpense={handleConfirmPlannedExpense}
             onDeleteExpense={handleDeleteExpense}
             onToggleNoSpendDate={handleToggleNoSpendDate}
@@ -781,6 +954,7 @@ export function App() {
             }}
             onLockNow={() => setPinUnlocked(false)}
             onToggleExpenseBucket={handleToggleExpenseBucket}
+            onEditExpense={openEditExpense}
             onConfirmPlannedExpense={handleConfirmPlannedExpense}
             onDeleteExpense={handleDeleteExpense}
             onDeleteDeposit={handleDeleteDeposit}
@@ -811,10 +985,18 @@ export function App() {
         initialMode={quickAddMode}
         initialDate={quickAddDate}
         initialFundingSource={quickAddFunding}
-        onClose={() => setQuickAddOpen(false)}
+        editingExpense={editingExpense}
+        activeCycleStartDate={state.cycle.startDate}
+        activeCycleLabel={state.cycle.label}
+        closedCycles={state.closedCycles}
+        onClose={() => {
+          setQuickAddOpen(false);
+          setEditingExpense(null);
+        }}
         incomeStreams={state.incomeStreams}
         metrics={metrics}
         onAddExpense={handleAddExpense}
+        onUpdateExpense={handleUpdateExpense}
         onAddIncome={handleAddIncome}
       />
 

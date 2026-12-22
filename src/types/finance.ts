@@ -203,6 +203,18 @@ export interface CategorySpendSummary {
   bucket: ExpenseBucket;
 }
 
+export interface PeriodHistorySummary {
+  periodKey: string; // YYYY or YYYY-MM
+  label: string;
+  income: number;
+  spent: number;
+  spentNeeds: number;
+  spentEnjoyment: number;
+  untracked: number;
+  depositCount: number;
+  expenseCount: number;
+}
+
 export interface DashboardMetrics {
   totalCycleIncome: number;
   allocatedNeeds: number;
@@ -231,11 +243,16 @@ export interface DashboardMetrics {
   yesterdayDate: string;
   todayDate: string;
   tomorrowDate: string;
+  dayAfterDate: string;
   yesterdaySpent: number;
   todaySpent: number;
   tomorrowPlanned: number;
+  dayAfterPlanned: number;
+  upcomingPlannedTotal: number;
   tomorrowPlannedNeeds: number;
   tomorrowPlannedEnjoyment: number;
+  tomorrowBankPlannedNeeds: number;
+  tomorrowBankPlannedEnjoyment: number;
   daysRemaining: number;
   daysElapsed: number;
   totalCycleDays: number;
