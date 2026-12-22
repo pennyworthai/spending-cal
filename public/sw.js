@@ -1,5 +1,5 @@
-const CACHE_NAME = 'rupeeflow-pwa-v1';
-const APP_SHELL = ['./', './index.html', './manifest.webmanifest', './icons/icon.svg'];
+const CACHE_NAME = 'rupeeflow-pwa-v2';
+const APP_SHELL = ['./manifest.webmanifest', './icons/icon.svg'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -25,13 +25,21 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
 
-  // Network-first for HTML navigations; stale-while-revalidate for static bundles/assets
-  if (request.mode === 'navigate') {
+  // Network-first (no-cache) for HTML navigations so deployed updates show immediately
+  const isHtmlRequest =
+    request.mode === 'navigate' ||
+    request.destination === 'document' ||
+    url.pathname === '/' ||
+    url.pathname.endsWith('/index.html');
+
+  if (isHtmlRequest) {
     event.respondWith(
-      fetch(request)
+      fetch(request, { cache: 'no-cache' })
         .then((response) => {
-          const clone = response.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(request, clone));
+          if (response.ok) {
+            const clone = response.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put('./index.html', clone));
+          }
           return response;
         })
         .catch(() => caches.match('./index.html'))

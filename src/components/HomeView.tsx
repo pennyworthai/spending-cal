@@ -196,6 +196,21 @@ export const HomeView: React.FC<HomeViewProps> = ({
             </span>
           </div>
 
+          <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-slate-50 px-3 py-2 text-[11px] text-slate-600">
+            <span>
+              Income:{' '}
+              <strong className="text-slate-900">
+                <MoneyText amount={metrics.totalCycleIncome} privacyBlur={privacy} />
+              </strong>
+            </span>
+            <span>
+              Spendable left (Needs + Enjoy):{' '}
+              <strong className="text-slate-950">
+                <MoneyText amount={metrics.bankAvailableTotal} privacyBlur={privacy} />
+              </strong>
+            </span>
+          </div>
+
           {metrics.upcomingPlannedTotal > 0 &&
             (metrics.tomorrowBankPlannedNeeds + metrics.tomorrowBankPlannedEnjoyment > 0 ? (
               <div className="mt-2 inline-flex flex-wrap items-center gap-1 rounded-full bg-rose-50 px-2.5 py-1 text-[11px] font-medium text-rose-900">
@@ -610,7 +625,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
               Pool: <MoneyText amount={metrics.allocatedNeeds} privacyBlur={privacy} />
             </div>
             <div>
-              Bills reserved: <MoneyText amount={metrics.fixedBillsTotal} privacyBlur={privacy} />
+              Spent: <MoneyText amount={metrics.bankNeedsSpent} privacyBlur={privacy} /> · Bills:{' '}
+              <MoneyText amount={metrics.fixedBillsTotal} privacyBlur={privacy} />
             </div>
           </div>
         </button>

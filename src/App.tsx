@@ -891,7 +891,7 @@ export function App() {
       </header>
 
       {/* Main Content */}
-      <main className="mx-auto max-w-md px-4 pt-4 pb-28">
+      <main className="mx-auto max-w-md px-4 pt-4 pb-32">
         {activeTab === 'home' && (
           <HomeView
             state={state}

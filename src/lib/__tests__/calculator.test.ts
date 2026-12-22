@@ -438,4 +438,69 @@ describe('50/25/15/10 financial engine', () => {
     expect(rollups.byYear[1].spent).toBe(24000);
     expect(rollups.byMonth.map((m) => m.periodKey)).toEqual(['2026-12', '2026-11', '2025-12']);
   });
+
+  it('increases all 4 fund buckets proportionally on each added deposit and subtracts expenses only from their assigned bucket', () => {
+    const state = createDefaultState(new Date('2026-12-22T10:00:00'));
+    state.cycle = {
+      id: 'c1',
+      label: 'Dec 2026 Cycle',
+      startDate: '2026-12-01',
+      targetEndDate: '2026-12-31', // Dec 22..31 inclusive = 10 days
+    };
+    state.deposits = [
+      {
+        id: 'd1',
+        streamId: 'stream_freelance',
+        amount: 10000,
+        note: '',
+        date: '2026-12-22',
+        createdAt: '2026-12-22T08:00:00Z',
+        checklistDone: { investment: false, emergency: false, needs: false, enjoyment: false },
+      },
+    ];
+    state.expenses = [
+      {
+        id: 'e1',
+        amount: 100,
+        title: 'Shopping & Lifestyle',
+        categoryId: 'shopping',
+        bucket: 'enjoyment',
+        date: '2026-12-22',
+        entryStatus: 'spent',
+        fundingSource: 'bank',
+        createdAt: '2026-12-22T09:35:00Z',
+      },
+    ];
+
+    const m1 = computeDashboardMetrics(state, '2026-12-22');
+    expect(m1.allocatedNeeds).toBe(5000);
+    expect(m1.allocatedInvestmentTotal).toBe(2500);
+    expect(m1.allocatedEmergency).toBe(1500);
+    expect(m1.allocatedEnjoyment).toBe(1000);
+    expect(m1.remainingDailyNeeds).toBe(5000);
+    expect(m1.remainingEnjoyment).toBe(900);
+    expect(m1.bankAvailableTotal).toBe(5900);
+    expect(m1.dailySafeTotal).toBe(590);
+
+    // Adding ₹2,000 more cash increases ALL 4 fund buckets by 50/25/15/10
+    state.deposits.push({
+      id: 'd2',
+      streamId: 'stream_freelance',
+      amount: 2000,
+      note: 'Side payout',
+      date: '2026-12-22',
+      createdAt: '2026-12-22T10:00:00Z',
+      checklistDone: { investment: false, emergency: false, needs: false, enjoyment: false },
+    });
+
+    const m2 = computeDashboardMetrics(state, '2026-12-22');
+    expect(m2.allocatedNeeds).toBe(6000);
+    expect(m2.allocatedInvestmentTotal).toBe(3000);
+    expect(m2.allocatedEmergency).toBe(1800);
+    expect(m2.allocatedEnjoyment).toBe(1200);
+    expect(m2.remainingDailyNeeds).toBe(6000);
+    expect(m2.remainingEnjoyment).toBe(1100);
+    expect(m2.bankAvailableTotal).toBe(7100);
+    expect(m2.dailySafeTotal).toBe(710);
+  });
 });
