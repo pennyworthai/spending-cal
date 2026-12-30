@@ -16,7 +16,9 @@ import {
   fetchCloudFinanceState,
   normalizeStateUuids,
   syncFinanceStateToCloud,
+  verifyCloudMatch,
 } from './lib/cloudSync';
+import { ParsedStatementItem } from './lib/smsParser';
 import { addDaysISO, generateUuid, round2, toLocalDateISO } from './lib/format';
 import {
   clearPinPasscode,
@@ -34,10 +36,12 @@ import {
 import { refreshSupabaseClient, supabase as initialSupabase } from './lib/supabase';
 import {
   AllocationRuleConfig,
+  BankAccountRecord,
   BankBalanceAnchor,
   BridgeSource,
   BucketAmounts,
   BucketKey,
+  CloudVerificationReport,
   CycleInfo,
   EntryStatus,
   ExpenseBucket,
@@ -1012,6 +1016,69 @@ export function App() {
     }));
   };
 
+  const handleAddAccount = (payload: Omit<BankAccountRecord, 'id' | 'createdAt' | 'archived'>) => {
+    setState((prev) => ({
+      ...prev,
+      accounts: [
+        {
+          id: generateUuid(),
+          ...payload,
+          archived: false,
+          createdAt: new Date().toISOString(),
+        },
+        ...(prev.accounts ?? []),
+      ],
+    }));
+  };
+
+  const handleUpdateAccount = (id: string, patch: Partial<BankAccountRecord>) => {
+    setState((prev) => ({
+      ...prev,
+      accounts: (prev.accounts ?? []).map((a) => (a.id === id ? { ...a, ...patch } : a)),
+    }));
+  };
+
+  const handleDeleteAccount = (id: string) => {
+    setState((prev) => ({
+      ...prev,
+      accounts: (prev.accounts ?? []).filter((a) => a.id !== id),
+    }));
+  };
+
+  const handleImportParsedItem = (item: ParsedStatementItem) => {
+    if (item.direction === 'credit') {
+      const defaultStreamId =
+        state.incomeStreams.find((s) => !s.archived)?.id ?? 'stream_freelance';
+      handleAddIncome({
+        amount: item.amount,
+        streamId: defaultStreamId,
+        note: item.title,
+        date: item.date,
+      });
+    } else {
+      handleAddExpense({
+        amount: item.amount,
+        title: item.title,
+        categoryId: item.categoryId,
+        bucket: item.bucket,
+        date: item.date,
+        entryStatus: item.date > todayStr ? 'planned' : 'spent',
+        fundingSource: 'bank',
+      });
+    }
+  };
+
+  const handleVerifyCloud = useCallback(async (): Promise<CloudVerificationReport | null> => {
+    if (!sbClient || !session?.user) return null;
+    try {
+      return await verifyCloudMatch(sbClient, session.user.id, latestStateRef.current);
+    } catch (err) {
+      setLastSyncError(err instanceof Error ? err.message : 'Cloud check failed.');
+      setSyncStatus('error');
+      return null;
+    }
+  }, [sbClient, session?.user]);
+
   const handleUpdateCycleInfo = (patch: Partial<CycleInfo>) => {
     setState((prev) => ({
       ...prev,
@@ -1272,6 +1339,11 @@ export function App() {
             onDeleteBill={handleDeleteBill}
             onCloseCycleSweep={handleCloseCycleSweep}
             onImportState={(next) => setState(normalizeStateUuids(next))}
+            onAddAccount={handleAddAccount}
+            onUpdateAccount={handleUpdateAccount}
+            onDeleteAccount={handleDeleteAccount}
+            onImportParsedItem={handleImportParsedItem}
+            onVerifyCloud={session?.user ? handleVerifyCloud : undefined}
             onLoadDemo={() => setState(createSampleDemoState())}
             onResetAll={() => void handleResetAll()}
           />

@@ -10,6 +10,8 @@ import {
   ExpenseCategoryId,
   FinanceState,
   PeriodHistorySummary,
+  PortfolioHolding,
+  PortfolioSummary,
   StreamSummary,
 } from '../types/finance';
 import { addDaysISO, daysBetweenInclusive, round2, toLocalDateISO } from './format';
@@ -1005,5 +1007,167 @@ export function computeHistoryRollups(state: FinanceState): {
   return {
     byYear: Array.from(yearMap.values()).sort((a, b) => b.periodKey.localeCompare(a.periodKey)),
     byMonth: Array.from(monthMap.values()).sort((a, b) => b.periodKey.localeCompare(a.periodKey)),
+  };
+}
+
+export function computePortfolioSummary(state: FinanceState): PortfolioSummary {
+  const activeEntries = state.investmentEntries ?? [];
+  const archivedEntries = state.closedCycles.flatMap(
+    (c) => c.archivedDetails?.investmentEntries ?? []
+  );
+  const allEntries = [...activeEntries, ...archivedEntries];
+
+  const assetMap = new Map(state.investmentAssets.map((a) => [a.id, a]));
+  const stats = new Map<
+    string,
+    {
+      name: string;
+      shortName: string;
+      color: string;
+      expectedCagr: number;
+      cycleInvested: number;
+      allTimeInvested: number;
+      entryCount: number;
+      isDeletedAsset: boolean;
+    }
+  >();
+
+  // Seed active configured assets first so manual value works even before an entry exists
+  for (const asset of state.investmentAssets) {
+    stats.set(asset.id, {
+      name: asset.name,
+      shortName: asset.shortName,
+      color: asset.color,
+      expectedCagr: asset.expectedCagr,
+      cycleInvested: 0,
+      allTimeInvested: 0,
+      entryCount: 0,
+      isDeletedAsset: false,
+    });
+  }
+
+  let totalActualInvestedCycle = 0;
+  let totalItemizedAllTime = 0;
+  const monthTotals = new Map<string, number>();
+
+  for (const entry of activeEntries) {
+    const amt = Math.max(0, safeFinite(entry.amount, 0));
+    if (amt <= 0) continue;
+    totalActualInvestedCycle = round2(totalActualInvestedCycle + amt);
+    const existing = stats.get(entry.assetId) ?? {
+      name: entry.assetNameSnapshot,
+      shortName: entry.assetNameSnapshot.slice(0, 14),
+      color: '#64748B',
+      expectedCagr: 12,
+      cycleInvested: 0,
+      allTimeInvested: 0,
+      entryCount: 0,
+      isDeletedAsset: !assetMap.has(entry.assetId),
+    };
+    existing.cycleInvested = round2(existing.cycleInvested + amt);
+    stats.set(entry.assetId, existing);
+  }
+
+  for (const entry of allEntries) {
+    const amt = Math.max(0, safeFinite(entry.amount, 0));
+    if (amt <= 0) continue;
+    totalItemizedAllTime = round2(totalItemizedAllTime + amt);
+    const existing = stats.get(entry.assetId) ?? {
+      name: entry.assetNameSnapshot,
+      shortName: entry.assetNameSnapshot.slice(0, 14),
+      color: '#64748B',
+      expectedCagr: 12,
+      cycleInvested: 0,
+      allTimeInvested: 0,
+      entryCount: 0,
+      isDeletedAsset: !assetMap.has(entry.assetId),
+    };
+    existing.allTimeInvested = round2(existing.allTimeInvested + amt);
+    existing.entryCount += 1;
+    stats.set(entry.assetId, existing);
+
+    const monthKey = entry.date.slice(0, 7);
+    if (/^\d{4}-\d{2}$/.test(monthKey)) {
+      monthTotals.set(monthKey, round2((monthTotals.get(monthKey) ?? 0) + amt));
+    }
+  }
+
+  const unitemizedBaseline = round2(
+    Math.max(0, safeFinite(state.settings.existingPortfolioBalance, 0)) +
+      Math.max(0, safeFinite(state.cumulativeInvestedTotal, 0))
+  );
+  // Active cycle actuals are NOT yet inside cumulativeInvestedTotal until cycle close -> zero double counting
+  const totalPortfolioInvested = round2(unitemizedBaseline + totalActualInvestedCycle);
+
+  const holdingsBase: PortfolioHolding[] = Array.from(stats.entries()).map(([assetId, item]) => {
+    const assetMeta = assetMap.get(assetId);
+    const hasManualValue =
+      assetMeta?.manualCurrentValue !== undefined &&
+      Number.isFinite(assetMeta.manualCurrentValue) &&
+      assetMeta.manualCurrentValue >= 0;
+    const currentValue = hasManualValue
+      ? round2(assetMeta!.manualCurrentValue!)
+      : item.allTimeInvested;
+    const unrealizedGain = round2(currentValue - item.allTimeInvested);
+    const gainPercent =
+      item.allTimeInvested > 0 ? round2((unrealizedGain / item.allTimeInvested) * 100) : 0;
+
+    return {
+      assetId,
+      name: item.name,
+      shortName: item.shortName,
+      color: item.color,
+      expectedCagr: item.expectedCagr,
+      cycleInvested: item.cycleInvested,
+      allTimeInvested: item.allTimeInvested,
+      entryCount: item.entryCount,
+      hasManualValue,
+      currentValue,
+      unrealizedGain,
+      gainPercent,
+      holdingSharePercent: 0,
+      valueUpdatedAt: assetMeta?.valueUpdatedAt,
+      isDeletedAsset: item.isDeletedAsset,
+    };
+  });
+
+  const denom = holdingsBase.reduce((s, h) => s + Math.max(0, h.currentValue), 0);
+  const holdings = holdingsBase
+    .map((h) => ({
+      ...h,
+      holdingSharePercent: denom > 0 ? round2((h.currentValue / denom) * 100) : 0,
+    }))
+    .sort((a, b) => {
+      if (b.currentValue !== a.currentValue) return b.currentValue - a.currentValue;
+      return b.allTimeInvested - a.allTimeInvested;
+    });
+
+  const holdingsValueSum = round2(holdings.reduce((s, h) => s + h.currentValue, 0));
+  const totalCurrentValue = round2(
+    Math.max(0, unitemizedBaseline - Math.max(0, totalItemizedAllTime - totalActualInvestedCycle)) +
+      holdingsValueSum
+  );
+  const totalUnrealizedGain = round2(totalCurrentValue - totalPortfolioInvested);
+  const totalGainPercent =
+    totalPortfolioInvested > 0 ? round2((totalUnrealizedGain / totalPortfolioInvested) * 100) : 0;
+
+  const monthlyTrend = Array.from(monthTotals.entries())
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([periodKey, amount]) => ({
+      periodKey,
+      label: formatMonthLabel(periodKey),
+      amount,
+    }));
+
+  return {
+    totalActualInvestedCycle,
+    totalItemizedAllTime,
+    unitemizedBaseline,
+    totalPortfolioInvested,
+    totalCurrentValue,
+    totalUnrealizedGain,
+    totalGainPercent,
+    holdings,
+    monthlyTrend,
   };
 }

@@ -37,6 +37,7 @@ export function createDefaultState(today: Date = new Date()): FinanceState {
     fixedBills: [],
     expenses: [],
     bridges: [],
+    accounts: [],
     noSpendDates: [],
     dailyCheckins: {},
     investmentAssets: [
@@ -273,6 +274,7 @@ export function loadState(scopeId = 'local'): FinanceState {
       fixedBills: Array.isArray(parsed.fixedBills) ? parsed.fixedBills : [],
       expenses: Array.isArray(parsed.expenses) ? parsed.expenses : [],
       bridges: Array.isArray(parsed.bridges) ? parsed.bridges : [],
+      accounts: Array.isArray(parsed.accounts) ? parsed.accounts : [],
       noSpendDates: Array.isArray(parsed.noSpendDates) ? parsed.noSpendDates : [],
       dailyCheckins: parsed.dailyCheckins ?? {},
       investmentTransfers: parsed.investmentTransfers ?? {},

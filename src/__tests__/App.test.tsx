@@ -94,11 +94,11 @@ describe('RupeeFlow Mobile PWA UI & Auth Gate', () => {
     expect(screen.getByText(/Step 1 · Transfer to Investments/i)).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: /^Invest$/i }));
-    expect(screen.getByText(/Index \/ Mutual Funds \(SIP\)/i)).toBeInTheDocument();
-    expect(screen.getByText(/Retirement \(PPF \/ NPS\)/i)).toBeInTheDocument();
-    expect(screen.getByText(/Individual Stocks/i)).toBeInTheDocument();
-    expect(screen.getByText(/Gold \/ Bonds \/ Fixed Income/i)).toBeInTheDocument();
-    expect(screen.getByText('Crypto')).toBeInTheDocument();
+    expect(screen.getAllByText(/Index \/ Mutual Funds \(SIP\)/i).length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText(/Retirement \(PPF \/ NPS\)/i).length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText(/Individual Stocks/i).length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText(/Gold \/ Bonds \/ Fixed Income/i).length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText('Crypto').length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText(/Compound Growth Projector/i)).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: /^Ledger$/i }));
@@ -243,5 +243,61 @@ describe('RupeeFlow Mobile PWA UI & Auth Gate', () => {
     expect(screen.getByText(/Boom test error/i)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Reload RupeeFlow/i })).toBeInTheDocument();
     spy.mockRestore();
+  });
+
+  it('shows ₹1,730 inside Portfolio immediately, supports Calendar Timeline, and validates safe Accounts & UPI SMS import', async () => {
+    vi.spyOn(supabaseMod, 'supabase', 'get').mockReturnValue(null);
+
+    render(<App />);
+    fireEvent.click(
+      await screen.findByRole('button', { name: /Continue Offline on This Device Only/i })
+    );
+
+    // Log ₹1,730 mutual fund extra buy and verify Portfolio card displays ₹1,730 immediately
+    fireEvent.click(screen.getByRole('button', { name: /^Invest$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Add Extra/i }));
+    fireEvent.change(screen.getByLabelText(/Actual Amount Invested/i), {
+      target: { value: '1730' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Log ₹1,730/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/My Portfolio/i)).toBeInTheDocument();
+      expect(screen.getAllByText('₹1,730').length).toBeGreaterThanOrEqual(2);
+    });
+
+    // Switch to Ledger -> Calendar
+    fireEvent.click(screen.getByRole('button', { name: /^Ledger$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^Calendar$/i }));
+    expect(screen.getByText(/Past, current & future planned timeline/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Next month/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Previous month/i }));
+
+    // Switch to Banks & Vault: reject 16-digit card number, save safe account, import SMS
+    fireEvent.click(screen.getByRole('button', { name: /Banks & Vault/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^Add$/i }));
+    fireEvent.change(screen.getByLabelText(/Account nickname/i), {
+      target: { value: 'Card 4111 2222 3333 4444' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Save Safe Account/i }));
+    expect(screen.getByText(/never enter full card/i)).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText(/Account nickname/i), {
+      target: { value: 'HDFC Savings' },
+    });
+    fireEvent.change(screen.getByLabelText(/Last 4 digits/i), {
+      target: { value: '4821' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Save Safe Account/i }));
+    expect(screen.getByText(/HDFC Savings · ••4821/i)).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText(/Paste bank or UPI SMS text/i), {
+      target: { value: 'INR 250.00 debited via UPI to SWIGGY on 30-12-26' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Preview Parsed Entries/i }));
+    expect(screen.getByText('SWIGGY')).toBeInTheDocument();
+    const addButtons = screen.getAllByRole('button', { name: /^Add$/i });
+    fireEvent.click(addButtons[addButtons.length - 1]);
+    expect(screen.getByText(/Added ✓/i)).toBeInTheDocument();
   });
 });

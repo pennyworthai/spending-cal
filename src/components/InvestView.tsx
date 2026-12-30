@@ -9,6 +9,7 @@ import {
   Trash2,
   TrendingUp,
 } from 'lucide-react';
+import { computePortfolioSummary } from '../lib/calculator';
 import { calculateCompoundProjection } from '../lib/compound';
 import { formatCompactINR, formatDateShort, round2 } from '../lib/format';
 import {
@@ -19,6 +20,7 @@ import {
   InvestmentFundingSource,
 } from '../types/finance';
 import { MoneyText } from './MoneyText';
+import { PortfolioSection } from './PortfolioSection';
 
 interface InvestViewProps {
   state: FinanceState;
@@ -54,6 +56,7 @@ export const InvestView: React.FC<InvestViewProps> = ({
   onUpdateSettings,
 }) => {
   const privacy = state.settings.privacyBlur;
+  const [investTab, setInvestTab] = useState<'all' | 'portfolio' | 'buys' | 'projector'>('all');
   const [editingSplits, setEditingSplits] = useState(false);
   const [newAssetName, setNewAssetName] = useState('');
   const [confirmDeleteAssetId, setConfirmDeleteAssetId] = useState<string | null>(null);
@@ -82,9 +85,8 @@ export const InvestView: React.FC<InvestViewProps> = ({
     return metrics.isEmergencyFunded ? monthlySip : Math.round(monthlySip * (40 / 25));
   }, [monthlySip, preview40Boost, metrics.isEmergencyFunded]);
 
-  const startingCorpus = round2(
-    state.settings.existingPortfolioBalance + state.cumulativeInvestedTotal
-  );
+  const portfolio = useMemo(() => computePortfolioSummary(state), [state]);
+  const startingCorpus = portfolio.totalPortfolioInvested;
 
   const projectionPoints = useMemo(
     () =>
@@ -186,9 +188,53 @@ export const InvestView: React.FC<InvestViewProps> = ({
     return { width, height, valueLine, contribLine, areaPath, last: coords[coords.length - 1] };
   }, [projectionPoints]);
 
+  const showPortfolio = investTab === 'all' || investTab === 'portfolio';
+  const showBuys = investTab === 'all' || investTab === 'buys';
+  const showProjector = investTab === 'all' || investTab === 'projector';
+
   return (
     <div className="space-y-4">
+      {/* Sub-view Switcher */}
+      <div className="grid grid-cols-4 gap-1 rounded-2xl bg-white/90 p-1 ring-1 ring-slate-900/5">
+        {(
+          [
+            ['all', 'All'],
+            ['portfolio', 'Portfolio'],
+            ['buys', 'Buys'],
+            ['projector', 'Projector'],
+          ] as const
+        ).map(([key, label]) => (
+          <button
+            key={key}
+            type="button"
+            onClick={() => setInvestTab(key)}
+            className={`pressable min-h-[34px] rounded-xl text-[11px] font-semibold ${
+              investTab === key ? 'bg-slate-900 text-white shadow-xs' : 'text-slate-600'
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {showPortfolio && (
+        <PortfolioSection
+          portfolio={portfolio}
+          assets={state.investmentAssets}
+          privacy={privacy}
+          onOpenLogInvestment={onOpenLogInvestment}
+          onUpdateAssetValue={(assetId, manualValue) =>
+            handleAssetPatch(assetId, {
+              manualCurrentValue: manualValue,
+              valueUpdatedAt: manualValue !== undefined ? new Date().toISOString() : undefined,
+            })
+          }
+        />
+      )}
+
       {/* Header Summary */}
+      {showBuys && (
+      <>
       <section className="frosted-card rounded-3xl p-4">
         <div className="flex items-start justify-between gap-2">
           <div>
@@ -518,7 +564,11 @@ export const InvestView: React.FC<InvestViewProps> = ({
         </section>
       )}
 
+      </>
+      )}
+
       {/* Compound Growth Projector */}
+      {showProjector && (
       <section className="frosted-card rounded-3xl p-4">
         <div className="mb-3 flex items-center justify-between">
           <div className="flex items-center gap-2">
@@ -730,6 +780,7 @@ export const InvestView: React.FC<InvestViewProps> = ({
           </div>
         </div>
       </section>
+      )}
     </div>
   );
 };

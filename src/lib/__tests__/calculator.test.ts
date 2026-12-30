@@ -3,6 +3,7 @@ import {
   closeCurrentCycleAndSweep,
   computeDashboardMetrics,
   computeHistoryRollups,
+  computePortfolioSummary,
   splitDepositBase,
 } from '../calculator';
 import { buildBackupJson, buildTransactionsCsv, parseImportedBackup } from '../export';
@@ -631,5 +632,42 @@ describe('50/25/15/10 financial engine', () => {
     state.investmentAssets = state.investmentAssets.map((a) => ({ ...a, percent: 0 }));
     const mZero = computeDashboardMetrics(state, '2026-12-30');
     expect(mZero.assetAllocations.every((a) => a.targetAmount === 0 && Number.isFinite(a.effectivePercent))).toBe(true);
+  });
+
+  it('includes live ₹1,730 mutual fund extra buy immediately inside Portfolio Summary and calculates manual market gain/loss without double counting', () => {
+    const state = createDefaultState(new Date('2026-12-30T10:00:00'));
+    state.investmentEntries = [
+      {
+        id: 'mf_1730',
+        assetId: 'asset_index',
+        assetNameSnapshot: 'Index / Mutual Funds (SIP)',
+        amount: 1730,
+        date: '2026-12-30',
+        note: '',
+        fundingSource: 'external',
+        createdAt: '2026-12-30T09:01:47Z',
+      },
+    ];
+
+    const summary = computePortfolioSummary(state);
+    expect(summary.totalActualInvestedCycle).toBe(1730);
+    expect(summary.totalPortfolioInvested).toBe(1730);
+    expect(summary.totalCurrentValue).toBe(1730);
+    expect(summary.totalUnrealizedGain).toBe(0);
+
+    const mf = summary.holdings.find((h) => h.assetId === 'asset_index')!;
+    expect(mf.allTimeInvested).toBe(1730);
+    expect(mf.holdingSharePercent).toBe(100);
+
+    // Optional manual current market value shows unrealized P&L accurately
+    state.investmentAssets = state.investmentAssets.map((a) =>
+      a.id === 'asset_index'
+        ? { ...a, manualCurrentValue: 1903, valueUpdatedAt: '2026-12-30T10:00:00Z' }
+        : a
+    );
+    const updated = computePortfolioSummary(state);
+    expect(updated.totalCurrentValue).toBe(1903);
+    expect(updated.totalUnrealizedGain).toBe(173);
+    expect(updated.totalGainPercent).toBe(10);
   });
 });

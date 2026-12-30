@@ -15,6 +15,22 @@ export type InvestmentFundingSource =
 
 export type BridgeSource = 'credit_card' | 'emergency_shield' | 'iou';
 
+export type AccountType = 'bank' | 'credit_card' | 'cash' | 'upi_wallet';
+
+export interface BankAccountRecord {
+  id: string;
+  name: string;
+  accountType: AccountType;
+  last4?: string;
+  currentBalance: number;
+  creditLimit?: number;
+  billingDay?: number;
+  dueDay?: number;
+  note: string;
+  archived: boolean;
+  createdAt: string;
+}
+
 export interface AllocationRuleConfig {
   needs: number;
   investment: number;
@@ -77,6 +93,7 @@ export interface IncomeDeposit {
   createdAt: string;
   checklistDone: PaydayChecklistState;
   customSplit?: BucketAmounts;
+  accountId?: string;
 }
 
 export interface ComputedDepositAllocation {
@@ -99,6 +116,8 @@ export interface InvestmentAsset {
   percent: number;
   expectedCagr: number;
   color: string;
+  manualCurrentValue?: number;
+  valueUpdatedAt?: string;
 }
 
 export interface InvestmentEntry {
@@ -139,6 +158,7 @@ export interface ExpenseEntry {
   entryStatus?: EntryStatus; // defaults to 'spent'
   fundingSource?: FundingSource; // defaults to 'bank'
   creditDueDate?: string; // YYYY-MM-DD if fundingSource !== 'bank'
+  accountId?: string;
 }
 
 export interface CreditBridge {
@@ -151,6 +171,7 @@ export interface CreditBridge {
   repaid: boolean;
   repaidAt?: string;
   expenseId?: string;
+  accountId?: string;
   createdAt: string;
 }
 
@@ -207,6 +228,7 @@ export interface FinanceState {
   fixedBills: FixedBill[];
   expenses: ExpenseEntry[];
   bridges: CreditBridge[];
+  accounts: BankAccountRecord[];
   noSpendDates: string[];
   dailyCheckins: Record<string, DailyCheckinRecord>;
   investmentAssets: InvestmentAsset[];
@@ -219,6 +241,51 @@ export interface FinanceState {
   cumulativeInvestedTotal: number;
   closedCycles: ClosedCycleRecord[];
   settings: AppSettings;
+}
+
+export interface PortfolioHolding {
+  assetId: string;
+  name: string;
+  shortName: string;
+  color: string;
+  expectedCagr: number;
+  cycleInvested: number;
+  allTimeInvested: number;
+  entryCount: number;
+  hasManualValue: boolean;
+  currentValue: number;
+  unrealizedGain: number;
+  gainPercent: number;
+  holdingSharePercent: number;
+  valueUpdatedAt?: string;
+  isDeletedAsset?: boolean;
+}
+
+export interface PortfolioSummary {
+  totalActualInvestedCycle: number;
+  totalItemizedAllTime: number;
+  unitemizedBaseline: number;
+  totalPortfolioInvested: number;
+  totalCurrentValue: number;
+  totalUnrealizedGain: number;
+  totalGainPercent: number;
+  holdings: PortfolioHolding[];
+  monthlyTrend: Array<{ periodKey: string; label: string; amount: number }>;
+}
+
+export interface CloudSectionCheck {
+  label: string;
+  localCount: number;
+  cloudCount: number;
+  localTotal: number;
+  cloudTotal: number;
+  matches: boolean;
+}
+
+export interface CloudVerificationReport {
+  checkedAt: string;
+  inSync: boolean;
+  sections: CloudSectionCheck[];
 }
 
 export interface StreamSummary {

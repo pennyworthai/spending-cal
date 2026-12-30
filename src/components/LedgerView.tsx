@@ -28,7 +28,9 @@ import {
   toLocalDateISO,
 } from '../lib/format';
 import {
+  BankAccountRecord,
   BridgeSource,
+  CloudVerificationReport,
   DashboardMetrics,
   EntryStatus,
   ExpenseBucket,
@@ -38,6 +40,9 @@ import {
   IncomeDeposit,
   InvestmentEntry,
 } from '../types/finance';
+import { ParsedStatementItem } from '../lib/smsParser';
+import { AccountsVaultPanel } from './AccountsVaultPanel';
+import { CalendarTimelinePanel } from './CalendarTimelinePanel';
 import { MoneyText } from './MoneyText';
 
 interface LedgerViewProps {
@@ -88,6 +93,11 @@ interface LedgerViewProps {
   onDeleteBill: (billId: string) => void;
   onCloseCycleSweep: () => void;
   onImportState: (next: FinanceState) => void;
+  onAddAccount: (payload: Omit<BankAccountRecord, 'id' | 'createdAt' | 'archived'>) => void;
+  onUpdateAccount: (id: string, patch: Partial<BankAccountRecord>) => void;
+  onDeleteAccount: (id: string) => void;
+  onImportParsedItem: (item: ParsedStatementItem) => void;
+  onVerifyCloud?: () => Promise<CloudVerificationReport | null>;
   onLoadDemo: () => void;
   onResetAll: () => void;
 }
@@ -132,10 +142,16 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
   onDeleteBill,
   onCloseCycleSweep,
   onImportState,
+  onAddAccount,
+  onUpdateAccount,
+  onDeleteAccount,
+  onImportParsedItem,
+  onVerifyCloud,
   onLoadDemo,
   onResetAll,
 }) => {
   const privacy = state.settings.privacyBlur;
+  const [ledgerTab, setLedgerTab] = useState<'activity' | 'calendar' | 'vault'>('activity');
   const [filter, setFilter] = useState<FilterTab>('all');
   const [query, setQuery] = useState('');
   const [showBillForm, setShowBillForm] = useState(false);
@@ -410,6 +426,48 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
 
   return (
     <div className="space-y-4">
+      {/* Segmented Switcher: Activity | Calendar & Forecast | Accounts & Vault */}
+      <div className="grid grid-cols-3 gap-1 rounded-2xl bg-white/90 p-1 ring-1 ring-slate-900/5">
+        {(
+          [
+            ['activity', 'Activity'],
+            ['calendar', 'Calendar'],
+            ['vault', 'Banks & Vault'],
+          ] as const
+        ).map(([key, label]) => (
+          <button
+            key={key}
+            type="button"
+            onClick={() => setLedgerTab(key)}
+            className={`pressable min-h-[36px] rounded-xl text-[11px] font-semibold ${
+              ledgerTab === key ? 'bg-slate-900 text-white shadow-xs' : 'text-slate-600'
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {ledgerTab === 'calendar' && (
+        <CalendarTimelinePanel state={state} todayStr={metrics.todayDate} privacy={privacy} />
+      )}
+
+      {ledgerTab === 'vault' && (
+        <AccountsVaultPanel
+          state={state}
+          privacy={privacy}
+          userEmail={userEmail}
+          pinEnabled={pinEnabled}
+          onAddAccount={onAddAccount}
+          onUpdateAccount={onUpdateAccount}
+          onDeleteAccount={onDeleteAccount}
+          onImportParsedItem={onImportParsedItem}
+          onVerifyCloud={onVerifyCloud}
+        />
+      )}
+
+      {ledgerTab === 'activity' && (
+      <>
       {/* Cloud Account & PIN Security */}
       <section className="frosted-card rounded-3xl p-4">
         <div className="flex items-center justify-between gap-2">
@@ -1345,6 +1403,8 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
           </div>
         )}
       </section>
+      </>
+      )}
     </div>
   );
 };
