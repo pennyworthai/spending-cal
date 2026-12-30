@@ -181,48 +181,44 @@ export function App() {
     [sbClient, session?.user]
   );
 
+  const hydrateFromCloud = useCallback(async () => {
+    if (!sbClient || !session?.user) return;
+    const userId = session.user.id;
+    setSyncStatus(navigator.onLine ? 'syncing' : 'offline');
+    try {
+      const cloud = await fetchCloudFinanceState(sbClient, userId);
+      if (cloud) {
+        cloudHydratedRef.current = true;
+        setState(cloud);
+        saveState(cloud, userId);
+        setLastSyncError(null);
+        setSyncStatus('synced');
+      } else {
+        const localSeed = hasSavedState(userId)
+          ? loadState(userId)
+          : hasSavedState('local')
+            ? loadState('local')
+            : createDefaultState();
+        const normalized = normalizeStateUuids(localSeed);
+        await syncFinanceStateToCloud(sbClient, userId, normalized);
+        cloudHydratedRef.current = true;
+        setState(normalized);
+        saveState(normalized, userId);
+        setLastSyncError(null);
+        setSyncStatus('synced');
+      }
+    } catch (err) {
+      // NEVER mark cloudHydratedRef=true on fetch failure — prevents stale local state overwriting cloud rows
+      pendingCloudSyncRef.current = false;
+      setLastSyncError(err instanceof Error ? err.message : 'Could not load cloud data.');
+      setSyncStatus(navigator.onLine ? 'error' : 'offline');
+    }
+  }, [sbClient, session?.user]);
+
   useEffect(() => {
     if (!sbClient || !session?.user) return;
-    let active = true;
-    const userId = session.user.id;
-
-    (async () => {
-      setSyncStatus(navigator.onLine ? 'syncing' : 'offline');
-      try {
-        const cloud = await fetchCloudFinanceState(sbClient, userId);
-        if (!active) return;
-
-        if (cloud) {
-          cloudHydratedRef.current = true;
-          setState(cloud);
-          saveState(cloud, userId);
-          setSyncStatus('synced');
-        } else {
-          const localSeed = hasSavedState(userId)
-            ? loadState(userId)
-            : hasSavedState('local')
-              ? loadState('local')
-              : createDefaultState();
-          const normalized = normalizeStateUuids(localSeed);
-          await syncFinanceStateToCloud(sbClient, userId, normalized);
-          if (!active) return;
-          cloudHydratedRef.current = true;
-          setState(normalized);
-          saveState(normalized, userId);
-          setSyncStatus('synced');
-        }
-      } catch (err) {
-        if (!active) return;
-        cloudHydratedRef.current = true;
-        setLastSyncError(err instanceof Error ? err.message : 'Could not load cloud data.');
-        setSyncStatus(navigator.onLine ? 'error' : 'offline');
-      }
-    })();
-
-    return () => {
-      active = false;
-    };
-  }, [sbClient, session?.user]);
+    void hydrateFromCloud();
+  }, [sbClient, session?.user, hydrateFromCloud]);
 
   useEffect(() => {
     saveState(state, storageScope);
@@ -1171,7 +1167,11 @@ export function App() {
             </span>
             <button
               type="button"
-              onClick={() => void performCloudSync(latestStateRef.current)}
+              onClick={() =>
+                void (cloudHydratedRef.current
+                  ? performCloudSync(latestStateRef.current)
+                  : hydrateFromCloud())
+              }
               className="shrink-0 rounded-lg bg-rose-700 px-2.5 py-1 text-[11px] font-semibold text-white"
             >
               Retry Sync
@@ -1238,7 +1238,11 @@ export function App() {
             syncStatus={syncStatus}
             lastSyncError={lastSyncError}
             pinEnabled={pinEnabled}
-            onSyncNow={() => void performCloudSync(latestStateRef.current)}
+            onSyncNow={() =>
+              void (cloudHydratedRef.current
+                ? performCloudSync(latestStateRef.current)
+                : hydrateFromCloud())
+            }
             onSignOut={() => void handleSignOut()}
             onSetPin={async (pin) => {
               await setPinPasscode(pin, storageScope);
