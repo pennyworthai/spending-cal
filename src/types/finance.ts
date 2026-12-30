@@ -6,7 +6,33 @@ export type EntryStatus = 'spent' | 'planned';
 
 export type FundingSource = 'bank' | 'credit_card' | 'emergency_bridge';
 
+export type InvestmentFundingSource =
+  | 'investment_pool'
+  | 'needs'
+  | 'enjoyment'
+  | 'emergency'
+  | 'external';
+
 export type BridgeSource = 'credit_card' | 'emergency_shield' | 'iou';
+
+export interface AllocationRuleConfig {
+  needs: number;
+  investment: number;
+  emergency: number;
+  enjoyment: number;
+}
+
+export interface BucketAmounts {
+  needs: number;
+  investment: number;
+  emergency: number;
+  enjoyment: number;
+}
+
+export interface BankBalanceAnchor {
+  amount: number;
+  updatedAt: string;
+}
 
 export type ExpenseCategoryId =
   | 'groceries'
@@ -50,6 +76,7 @@ export interface IncomeDeposit {
   date: string; // YYYY-MM-DD
   createdAt: string;
   checklistDone: PaydayChecklistState;
+  customSplit?: BucketAmounts;
 }
 
 export interface ComputedDepositAllocation {
@@ -62,6 +89,7 @@ export interface ComputedDepositAllocation {
   investmentTotal: number;
   enjoyment: number;
   emergencyFulfilledOnThisDeposit: boolean;
+  isCustomSplit?: boolean;
 }
 
 export interface InvestmentAsset {
@@ -71,6 +99,18 @@ export interface InvestmentAsset {
   percent: number;
   expectedCagr: number;
   color: string;
+}
+
+export interface InvestmentEntry {
+  id: string;
+  assetId: string;
+  assetNameSnapshot: string;
+  amount: number;
+  date: string; // YYYY-MM-DD
+  note: string;
+  fundingSource: InvestmentFundingSource;
+  cycleId?: string;
+  createdAt: string;
 }
 
 export interface InvestmentTransferStatus {
@@ -98,7 +138,7 @@ export interface ExpenseEntry {
   createdAt: string;
   entryStatus?: EntryStatus; // defaults to 'spent'
   fundingSource?: FundingSource; // defaults to 'bank'
-  creditDueDate?: string; // YYYY-MM-DD if fundingSource === 'credit_card'
+  creditDueDate?: string; // YYYY-MM-DD if fundingSource !== 'bank'
 }
 
 export interface CreditBridge {
@@ -139,12 +179,7 @@ export interface ClosedCycleRecord {
   startDate: string;
   endDate: string;
   totalIncome: number;
-  allocated: {
-    needs: number;
-    investment: number;
-    emergency: number;
-    enjoyment: number;
-  };
+  allocated: BucketAmounts;
   spentNeeds: number;
   spentEnjoyment: number;
   sweptToEmergency: number;
@@ -153,6 +188,7 @@ export interface ClosedCycleRecord {
   archivedDetails?: {
     deposits: IncomeDeposit[];
     expenses: ExpenseEntry[];
+    investmentEntries?: InvestmentEntry[];
   };
 }
 
@@ -174,8 +210,12 @@ export interface FinanceState {
   noSpendDates: string[];
   dailyCheckins: Record<string, DailyCheckinRecord>;
   investmentAssets: InvestmentAsset[];
+  investmentEntries: InvestmentEntry[];
   investmentTransfers: Record<string, InvestmentTransferStatus>;
   emergency: EmergencyFundConfig;
+  ruleConfig?: AllocationRuleConfig;
+  bucketAdjustments?: BucketAmounts;
+  bankBalanceAnchor?: BankBalanceAnchor | null;
   cumulativeInvestedTotal: number;
   closedCycles: ClosedCycleRecord[];
   settings: AppSettings;
@@ -190,9 +230,11 @@ export interface StreamSummary {
 
 export interface AssetAllocationDetail {
   asset: InvestmentAsset;
+  effectivePercent: number;
   targetAmount: number;
   completed: boolean;
   actualAmount: number;
+  entryCount: number;
 }
 
 export interface CategorySpendSummary {
@@ -216,7 +258,13 @@ export interface PeriodHistorySummary {
 }
 
 export interface DashboardMetrics {
+  ruleConfig: AllocationRuleConfig;
+  bucketAdjustments: BucketAmounts;
   totalCycleIncome: number;
+  autoAllocatedNeeds: number;
+  autoAllocatedInvestmentTotal: number;
+  autoAllocatedEmergency: number;
+  autoAllocatedEnjoyment: number;
   allocatedNeeds: number;
   allocatedInvestmentBase: number;
   allocatedInvestmentOverflow: number;
@@ -234,7 +282,16 @@ export interface DashboardMetrics {
   bankEnjoymentSpent: number;
   remainingEnjoyment: number;
   enjoymentOverspend: number;
+  investedFromPool: number;
+  investedFromNeeds: number;
+  investedFromEnjoyment: number;
+  investedFromEmergency: number;
+  extraInvestedOutsidePool: number;
+  totalActualInvestedCycle: number;
+  uninvestedPoolRemaining: number;
   bankAvailableTotal: number;
+  expectedBankCash: number;
+  bankCashDiff: number | null;
   isZeroBalanceDrySpell: boolean;
   pendingBridges: CreditBridge[];
   pendingBridgeTotal: number;
@@ -278,12 +335,7 @@ export interface DashboardMetrics {
   emergencyPercentComplete: number;
   emergencyMonthsCovered: number;
   isEmergencyFunded: boolean;
-  activeRuleRatios: {
-    needs: number;
-    investment: number;
-    emergency: number;
-    enjoyment: number;
-  };
+  activeRuleRatios: AllocationRuleConfig;
   depositAllocations: Record<string, ComputedDepositAllocation>;
   streamSummaries: StreamSummary[];
   assetAllocations: AssetAllocationDetail[];

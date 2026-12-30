@@ -5,6 +5,7 @@ import {
   CreditCard,
   Delete,
   Sparkles,
+  TrendingUp,
   Wallet,
   X,
 } from 'lucide-react';
@@ -18,6 +19,7 @@ import {
 } from '../lib/format';
 import { parseQuickExpenseInput } from '../lib/parser';
 import {
+  BucketAmounts,
   ClosedCycleRecord,
   DashboardMetrics,
   EntryStatus,
@@ -25,20 +27,31 @@ import {
   ExpenseCategoryId,
   ExpenseEntry,
   FundingSource,
+  IncomeDeposit,
   IncomeStream,
+  InvestmentAsset,
+  InvestmentEntry,
+  InvestmentFundingSource,
 } from '../types/finance';
+
+export type QuickAddMode = 'expense' | 'income' | 'invest';
 
 interface QuickAddSheetProps {
   open: boolean;
-  initialMode?: 'expense' | 'income';
+  initialMode?: QuickAddMode;
   initialDate?: string;
   initialFundingSource?: FundingSource;
+  initialAssetId?: string;
+  initialInvestmentFunding?: InvestmentFundingSource;
   editingExpense?: ExpenseEntry | null;
+  editingDeposit?: IncomeDeposit | null;
+  editingInvestment?: InvestmentEntry | null;
   activeCycleStartDate: string;
   activeCycleLabel: string;
   closedCycles: ClosedCycleRecord[];
   onClose: () => void;
   incomeStreams: IncomeStream[];
+  investmentAssets: InvestmentAsset[];
   metrics: DashboardMetrics;
   onAddExpense: (payload: {
     amount: number;
@@ -69,7 +82,37 @@ interface QuickAddSheetProps {
     streamId: string;
     note: string;
     date: string;
+    customSplit?: BucketAmounts;
   }) => void;
+  onUpdateIncome: (
+    depositId: string,
+    payload: {
+      amount: number;
+      streamId: string;
+      note: string;
+      date: string;
+      customSplit?: BucketAmounts;
+    }
+  ) => void;
+  onAddInvestment: (payload: {
+    assetId: string;
+    assetNameSnapshot: string;
+    amount: number;
+    date: string;
+    note: string;
+    fundingSource: InvestmentFundingSource;
+  }) => void;
+  onUpdateInvestment: (
+    entryId: string,
+    payload: {
+      assetId: string;
+      assetNameSnapshot: string;
+      amount: number;
+      date: string;
+      note: string;
+      fundingSource: InvestmentFundingSource;
+    }
+  ) => void;
 }
 
 const KEYPAD_KEYS = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '.', '0', 'back'] as const;
@@ -79,18 +122,26 @@ export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
   initialMode = 'expense',
   initialDate,
   initialFundingSource = 'bank',
+  initialAssetId,
+  initialInvestmentFunding = 'investment_pool',
   editingExpense = null,
+  editingDeposit = null,
+  editingInvestment = null,
   activeCycleStartDate,
   activeCycleLabel,
   closedCycles,
   onClose,
   incomeStreams,
+  investmentAssets,
   metrics,
   onAddExpense,
   onUpdateExpense,
   onAddIncome,
+  onUpdateIncome,
+  onAddInvestment,
+  onUpdateInvestment,
 }) => {
-  const [mode, setMode] = useState<'expense' | 'income'>(initialMode);
+  const [mode, setMode] = useState<QuickAddMode>(initialMode);
 
   // Expense state
   const [quickText, setQuickText] = useState('');
@@ -115,13 +166,25 @@ export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
   const [streamId, setStreamId] = useState(() => activeStreams[0]?.id ?? 'stream_freelance');
   const [incomeNote, setIncomeNote] = useState('');
   const [incomeDate, setIncomeDate] = useState(() => toLocalDateISO());
+  const [useCustomSplit, setUseCustomSplit] = useState(false);
+  const [customNeedsStr, setCustomNeedsStr] = useState('');
+  const [customInvestStr, setCustomInvestStr] = useState('');
+  const [customEmgStr, setCustomEmgStr] = useState('');
+  const [customEnjoyStr, setCustomEnjoyStr] = useState('');
+
+  // Investment Entry state
+  const [invAssetId, setInvAssetId] = useState(() => investmentAssets[0]?.id ?? 'asset_index');
+  const [invAmountStr, setInvAmountStr] = useState('');
+  const [invDate, setInvDate] = useState(() => toLocalDateISO());
+  const [invNote, setInvNote] = useState('');
+  const [invFunding, setInvFunding] = useState<InvestmentFundingSource>('investment_pool');
 
   const todayIso = metrics.todayDate;
   const yesterdayIso = metrics.yesterdayDate;
   const tomorrowIso = metrics.tomorrowDate;
   const dayAfterIso = metrics.dayAfterDate;
 
-  const isEditing = Boolean(editingExpense);
+  const isEditing = Boolean(editingExpense || editingDeposit || editingInvestment);
 
   useEffect(() => {
     if (!open) return;
@@ -139,6 +202,36 @@ export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
       setSaveToArchiveCycle(true);
       return;
     }
+    if (editingDeposit) {
+      setMode('income');
+      setIncomeAmountStr(String(editingDeposit.amount));
+      setStreamId(editingDeposit.streamId);
+      setIncomeNote(editingDeposit.note);
+      setIncomeDate(editingDeposit.date);
+      if (editingDeposit.customSplit) {
+        setUseCustomSplit(true);
+        setCustomNeedsStr(String(editingDeposit.customSplit.needs));
+        setCustomInvestStr(String(editingDeposit.customSplit.investment));
+        setCustomEmgStr(String(editingDeposit.customSplit.emergency));
+        setCustomEnjoyStr(String(editingDeposit.customSplit.enjoyment));
+      } else {
+        setUseCustomSplit(false);
+        setCustomNeedsStr('');
+        setCustomInvestStr('');
+        setCustomEmgStr('');
+        setCustomEnjoyStr('');
+      }
+      return;
+    }
+    if (editingInvestment) {
+      setMode('invest');
+      setInvAssetId(editingInvestment.assetId);
+      setInvAmountStr(String(editingInvestment.amount));
+      setInvDate(editingInvestment.date);
+      setInvNote(editingInvestment.note);
+      setInvFunding(editingInvestment.fundingSource);
+      return;
+    }
     setMode(initialMode);
     setQuickText('');
     setAmountStr('');
@@ -147,16 +240,41 @@ export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
     setBucket('needs');
     setManualBucketLocked(false);
     setExpenseDate(initialDate ?? todayIso);
+    setIncomeAmountStr('');
+    setIncomeNote('');
     setIncomeDate(todayIso);
+    setUseCustomSplit(false);
+    setCustomNeedsStr('');
+    setCustomInvestStr('');
+    setCustomEmgStr('');
+    setCustomEnjoyStr('');
     setFundingSource(initialFundingSource);
     setCreditDueDate(addDaysISO(todayIso, 30));
     setSaveToArchiveCycle(true);
+    setInvAssetId(initialAssetId ?? investmentAssets[0]?.id ?? 'asset_index');
+    setInvAmountStr('');
+    setInvDate(initialDate ?? todayIso);
+    setInvNote('');
+    setInvFunding(initialInvestmentFunding);
     if (activeStreams.length) {
       setStreamId((curr) =>
         activeStreams.some((s) => s.id === curr) ? curr : activeStreams[0].id
       );
     }
-  }, [open, editingExpense, initialMode, initialDate, initialFundingSource, todayIso, activeStreams]);
+  }, [
+    open,
+    editingExpense,
+    editingDeposit,
+    editingInvestment,
+    initialMode,
+    initialDate,
+    initialFundingSource,
+    initialAssetId,
+    initialInvestmentFunding,
+    todayIso,
+    activeStreams,
+    investmentAssets,
+  ]);
 
   useEffect(() => {
     if (!open) return;
@@ -176,6 +294,26 @@ export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
     const val = Number(incomeAmountStr);
     return Number.isFinite(val) && val > 0 ? round2(val) : 0;
   }, [incomeAmountStr]);
+
+  const parsedInvAmount = useMemo(() => {
+    const val = Number(invAmountStr);
+    return Number.isFinite(val) && val > 0 ? round2(val) : 0;
+  }, [invAmountStr]);
+
+  const customSplitSum = round2(
+    (Number(customNeedsStr) || 0) +
+      (Number(customInvestStr) || 0) +
+      (Number(customEmgStr) || 0) +
+      (Number(customEnjoyStr) || 0)
+  );
+  const customSplitValid =
+    !useCustomSplit ||
+    (parsedIncomeAmount > 0 &&
+      Math.abs(customSplitSum - parsedIncomeAmount) <= 0.05 &&
+      Number(customNeedsStr) >= 0 &&
+      Number(customInvestStr) >= 0 &&
+      Number(customEmgStr) >= 0 &&
+      Number(customEnjoyStr) >= 0);
 
   const isFutureDate = expenseDate > todayIso;
   const entryStatus: EntryStatus = isFutureDate ? 'planned' : 'spent';
@@ -275,20 +413,58 @@ export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
 
   const handleSubmitIncome = (e: React.FormEvent) => {
     e.preventDefault();
-    if (parsedIncomeAmount <= 0) return;
-    onAddIncome({
+    if (parsedIncomeAmount <= 0 || !customSplitValid) return;
+    const customSplit: BucketAmounts | undefined = useCustomSplit
+      ? {
+          needs: round2(Number(customNeedsStr) || 0),
+          investment: round2(Number(customInvestStr) || 0),
+          emergency: round2(Number(customEmgStr) || 0),
+          enjoyment: round2(Number(customEnjoyStr) || 0),
+        }
+      : undefined;
+    const payload = {
       amount: parsedIncomeAmount,
       streamId,
       note: incomeNote.trim(),
       date: incomeDate,
-    });
+      customSplit,
+    };
+    if (editingDeposit) {
+      onUpdateIncome(editingDeposit.id, payload);
+    } else {
+      onAddIncome(payload);
+    }
     setIncomeAmountStr('');
     setIncomeNote('');
     onClose();
   };
 
+  const handleSubmitInvestment = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (parsedInvAmount <= 0) return;
+    const asset = investmentAssets.find((a) => a.id === invAssetId);
+    const snapshot =
+      asset?.name ?? editingInvestment?.assetNameSnapshot ?? 'Investment';
+    const payload = {
+      assetId: invAssetId,
+      assetNameSnapshot: snapshot,
+      amount: parsedInvAmount,
+      date: invDate,
+      note: invNote.trim(),
+      fundingSource: invFunding,
+    };
+    if (editingInvestment) {
+      onUpdateInvestment(editingInvestment.id, payload);
+    } else {
+      onAddInvestment(payload);
+    }
+    setInvAmountStr('');
+    setInvNote('');
+    onClose();
+  };
+
   const incomeSplitPreview = useMemo(() => {
-    const base = splitDepositBase(parsedIncomeAmount);
+    const base = splitDepositBase(parsedIncomeAmount, metrics.ruleConfig);
     const gap = metrics.emergencyRemainingGap;
     const emergencyAllocated = Math.min(base.rawEmergency15, gap);
     const overflow = round2(base.rawEmergency15 - emergencyAllocated);
@@ -300,7 +476,14 @@ export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
       emergencyAllocated,
       enjoyment: base.enjoyment,
     };
-  }, [parsedIncomeAmount, metrics.emergencyRemainingGap]);
+  }, [parsedIncomeAmount, metrics.emergencyRemainingGap, metrics.ruleConfig]);
+
+  const fillCustomWithAuto = () => {
+    setCustomNeedsStr(String(incomeSplitPreview.needs));
+    setCustomInvestStr(String(incomeSplitPreview.investmentTotal));
+    setCustomEmgStr(String(incomeSplitPreview.emergencyAllocated));
+    setCustomEnjoyStr(String(incomeSplitPreview.enjoyment));
+  };
 
   if (!open) return null;
 
@@ -338,28 +521,44 @@ export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
         {/* Header + Mode Switch */}
         <div className="mb-3 flex items-center justify-between gap-2">
           {isEditing ? (
-            <h2 className="flex-1 text-base font-bold text-slate-950">Edit Expense</h2>
+            <h2 className="flex-1 text-base font-bold text-slate-950">
+              {editingExpense
+                ? 'Edit Expense'
+                : editingDeposit
+                  ? 'Edit Deposit'
+                  : 'Edit Investment'}
+            </h2>
           ) : (
             <div className="flex flex-1 rounded-2xl bg-slate-100 p-1">
               <button
                 type="button"
                 onClick={() => setMode('expense')}
-                className={`pressable flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-xl text-sm font-semibold ${
+                className={`pressable flex min-h-[40px] flex-1 items-center justify-center gap-1 rounded-xl text-xs font-semibold ${
                   mode === 'expense' ? 'bg-white text-slate-950 shadow-sm' : 'text-slate-600'
                 }`}
               >
-                <ArrowUpRight className="h-4 w-4 text-rose-600" />
-                Log Expense
+                <ArrowUpRight className="h-3.5 w-3.5 text-rose-600" />
+                Expense
               </button>
               <button
                 type="button"
                 onClick={() => setMode('income')}
-                className={`pressable flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-xl text-sm font-semibold ${
+                className={`pressable flex min-h-[40px] flex-1 items-center justify-center gap-1 rounded-xl text-xs font-semibold ${
                   mode === 'income' ? 'bg-white text-slate-950 shadow-sm' : 'text-slate-600'
                 }`}
               >
-                <ArrowDownLeft className="h-4 w-4 text-emerald-700" />
+                <ArrowDownLeft className="h-3.5 w-3.5 text-emerald-700" />
                 Log Income
+              </button>
+              <button
+                type="button"
+                onClick={() => setMode('invest')}
+                className={`pressable flex min-h-[40px] flex-1 items-center justify-center gap-1 rounded-xl text-xs font-semibold ${
+                  mode === 'invest' ? 'bg-white text-slate-950 shadow-sm' : 'text-slate-600'
+                }`}
+              >
+                <TrendingUp className="h-3.5 w-3.5 text-blue-700" />
+                Invest
               </button>
             </div>
           )}
@@ -688,7 +887,7 @@ export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
                   : ''}
             </button>
           </form>
-        ) : (
+        ) : mode === 'income' ? (
           <form onSubmit={handleSubmitIncome} className="space-y-3">
             <div>
               <label htmlFor="income-stream-select" className="mb-1 block text-xs font-medium text-slate-600">
@@ -772,50 +971,272 @@ export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
               </div>
             </div>
 
-            {/* Live Allocation Preview */}
+            {/* Live Allocation Preview OR Custom Split Override */}
             <div className="rounded-2xl border border-slate-200/80 bg-slate-50 p-3">
               <div className="mb-2 flex items-center justify-between text-xs font-semibold text-slate-700">
-                <span>Instant Allocation Preview</span>
                 <span>
-                  {metrics.isEmergencyFunded ? '50/40/0/10 Overflow Active' : '50/25/15/10 Rule'}
+                  {useCustomSplit
+                    ? 'Custom Split (₹)'
+                    : `${metrics.ruleConfig.needs}/${metrics.ruleConfig.investment}/${metrics.ruleConfig.emergency}/${metrics.ruleConfig.enjoyment} Split`}
                 </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!useCustomSplit) {
+                      fillCustomWithAuto();
+                    }
+                    setUseCustomSplit((v) => !v);
+                  }}
+                  className="rounded-lg bg-white px-2 py-1 text-[11px] font-semibold text-blue-700 ring-1 ring-slate-200"
+                >
+                  {useCustomSplit ? 'Use Auto Rule' : 'Custom Split'}
+                </button>
               </div>
-              <div className="grid grid-cols-2 gap-2 text-xs">
-                <div className="rounded-xl bg-white p-2">
-                  <div className="text-slate-500">50% Needs</div>
-                  <div className="tabular-nums font-bold text-blue-700">
-                    {formatINR(incomeSplitPreview.needs)}
+
+              {!useCustomSplit ? (
+                <div className="grid grid-cols-2 gap-2 text-xs">
+                  <div className="rounded-xl bg-white p-2">
+                    <div className="text-slate-500">{metrics.ruleConfig.needs}% Needs</div>
+                    <div className="tabular-nums font-bold text-blue-700">
+                      {formatINR(incomeSplitPreview.needs)}
+                    </div>
+                  </div>
+                  <div className="rounded-xl bg-white p-2">
+                    <div className="text-slate-500">
+                      {incomeSplitPreview.overflow > 0
+                        ? `Invest (${metrics.ruleConfig.investment}% + Overflow)`
+                        : `${metrics.ruleConfig.investment}% Investment`}
+                    </div>
+                    <div className="tabular-nums font-bold text-emerald-700">
+                      {formatINR(incomeSplitPreview.investmentTotal)}
+                    </div>
+                  </div>
+                  <div className="rounded-xl bg-white p-2">
+                    <div className="text-slate-500">{metrics.ruleConfig.emergency}% Emergency Fund</div>
+                    <div className="tabular-nums font-bold text-amber-700">
+                      {formatINR(incomeSplitPreview.emergencyAllocated)}
+                    </div>
+                  </div>
+                  <div className="rounded-xl bg-white p-2">
+                    <div className="text-slate-500">{metrics.ruleConfig.enjoyment}% Enjoyment</div>
+                    <div className="tabular-nums font-bold text-rose-700">
+                      {formatINR(incomeSplitPreview.enjoyment)}
+                    </div>
                   </div>
                 </div>
-                <div className="rounded-xl bg-white p-2">
-                  <div className="text-slate-500">
-                    {incomeSplitPreview.overflow > 0 ? 'Invest (25% + Overflow)' : '25% Investment'}
+              ) : (
+                <div className="space-y-2">
+                  <div className="grid grid-cols-2 gap-2 text-xs">
+                    <div>
+                      <label htmlFor="custom-split-needs" className="mb-0.5 block text-[11px] text-blue-800">
+                        Needs (₹)
+                      </label>
+                      <input
+                        id="custom-split-needs"
+                        type="number"
+                        inputMode="decimal"
+                        min="0"
+                        step="0.01"
+                        value={customNeedsStr}
+                        onChange={(e) => setCustomNeedsStr(e.target.value)}
+                        className="min-h-[38px] w-full rounded-xl border border-slate-200 bg-white px-2 text-xs font-semibold"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="custom-split-invest" className="mb-0.5 block text-[11px] text-emerald-800">
+                        Investment (₹)
+                      </label>
+                      <input
+                        id="custom-split-invest"
+                        type="number"
+                        inputMode="decimal"
+                        min="0"
+                        step="0.01"
+                        value={customInvestStr}
+                        onChange={(e) => setCustomInvestStr(e.target.value)}
+                        className="min-h-[38px] w-full rounded-xl border border-slate-200 bg-white px-2 text-xs font-semibold"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="custom-split-emg" className="mb-0.5 block text-[11px] text-amber-800">
+                        Emergency (₹)
+                      </label>
+                      <input
+                        id="custom-split-emg"
+                        type="number"
+                        inputMode="decimal"
+                        min="0"
+                        step="0.01"
+                        value={customEmgStr}
+                        onChange={(e) => setCustomEmgStr(e.target.value)}
+                        className="min-h-[38px] w-full rounded-xl border border-slate-200 bg-white px-2 text-xs font-semibold"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="custom-split-enjoy" className="mb-0.5 block text-[11px] text-rose-800">
+                        Enjoyment (₹)
+                      </label>
+                      <input
+                        id="custom-split-enjoy"
+                        type="number"
+                        inputMode="decimal"
+                        min="0"
+                        step="0.01"
+                        value={customEnjoyStr}
+                        onChange={(e) => setCustomEnjoyStr(e.target.value)}
+                        className="min-h-[38px] w-full rounded-xl border border-slate-200 bg-white px-2 text-xs font-semibold"
+                      />
+                    </div>
                   </div>
-                  <div className="tabular-nums font-bold text-emerald-700">
-                    {formatINR(incomeSplitPreview.investmentTotal)}
+                  <div
+                    className={`flex items-center justify-between text-[11px] font-semibold ${
+                      customSplitValid ? 'text-emerald-700' : 'text-rose-600'
+                    }`}
+                  >
+                    <span>
+                      Split sum: {formatINR(customSplitSum)} / {formatINR(parsedIncomeAmount)}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={fillCustomWithAuto}
+                      className="underline"
+                    >
+                      Auto-fill
+                    </button>
                   </div>
                 </div>
-                <div className="rounded-xl bg-white p-2">
-                  <div className="text-slate-500">15% Emergency Fund</div>
-                  <div className="tabular-nums font-bold text-amber-700">
-                    {formatINR(incomeSplitPreview.emergencyAllocated)}
-                  </div>
-                </div>
-                <div className="rounded-xl bg-white p-2">
-                  <div className="text-slate-500">10% Enjoyment</div>
-                  <div className="tabular-nums font-bold text-rose-700">
-                    {formatINR(incomeSplitPreview.enjoyment)}
-                  </div>
-                </div>
+              )}
+            </div>
+
+            <button
+              type="submit"
+              disabled={parsedIncomeAmount <= 0 || !customSplitValid}
+              className="pressable min-h-[52px] w-full rounded-2xl bg-emerald-700 text-base font-semibold text-white shadow-sm disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              {editingDeposit ? 'Update Deposit' : 'Deposit'}{' '}
+              {parsedIncomeAmount > 0 ? formatINR(parsedIncomeAmount) : 'Income'}
+              {editingDeposit ? '' : ' & Allocate'}
+            </button>
+          </form>
+        ) : (
+          <form onSubmit={handleSubmitInvestment} className="space-y-3">
+            <div>
+              <label htmlFor="inv-asset-select" className="mb-1 block text-xs font-medium text-slate-600">
+                Investment Asset
+              </label>
+              <select
+                id="inv-asset-select"
+                value={invAssetId}
+                onChange={(e) => setInvAssetId(e.target.value)}
+                className="min-h-[46px] w-full rounded-xl border border-slate-200 bg-white px-3 text-slate-900 focus:border-slate-400 focus:outline-none"
+              >
+                {investmentAssets.map((asset) => (
+                  <option key={asset.id} value={asset.id}>
+                    {asset.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label htmlFor="inv-amount-input" className="mb-1 block text-xs font-medium text-slate-600">
+                Actual Amount Invested (INR)
+              </label>
+              <input
+                id="inv-amount-input"
+                type="number"
+                inputMode="decimal"
+                step="0.01"
+                min="0"
+                value={invAmountStr}
+                onChange={(e) => setInvAmountStr(e.target.value)}
+                placeholder="e.g. 2000"
+                className="display-balance min-h-[54px] w-full rounded-2xl border border-slate-200 px-4 text-2xl font-bold text-slate-950 placeholder:text-slate-300 focus:border-slate-500 focus:outline-none"
+              />
+              <div className="mt-2 flex gap-2">
+                {[500, 1000, 2000, 5000].map((val) => (
+                  <button
+                    key={val}
+                    type="button"
+                    onClick={() => setInvAmountStr(String(round2(parsedInvAmount + val)))}
+                    className="pressable min-h-[36px] flex-1 rounded-xl bg-slate-100 text-xs font-semibold text-slate-700"
+                  >
+                    +₹{val >= 1000 ? `${val / 1000}k` : val}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-2 rounded-2xl bg-slate-50 p-2.5">
+              <div className="text-[11px] font-medium text-slate-600">Funded From</div>
+              <div className="grid grid-cols-3 gap-1.5">
+                {(
+                  [
+                    ['investment_pool', 'Invest Pool'],
+                    ['external', 'Extra Cash'],
+                    ['needs', 'Needs'],
+                    ['enjoyment', 'Enjoyment'],
+                    ['emergency', 'Emergency'],
+                  ] as const
+                ).map(([key, label]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => setInvFunding(key)}
+                    className={`pressable min-h-[36px] rounded-xl px-2 text-[11px] font-semibold ${
+                      invFunding === key
+                        ? 'bg-emerald-700 text-white'
+                        : 'bg-white text-slate-700 ring-1 ring-slate-200'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <p className="text-[11px] text-slate-500">
+                {invFunding === 'external'
+                  ? 'Tracks extra money invested (e.g. ₹2,000 ETF) without reducing bank spendable cash.'
+                  : invFunding === 'investment_pool'
+                    ? `Counts against your ${formatINR(metrics.allocatedInvestmentTotal)} cycle investment pool.`
+                    : `Deducts directly from your ${invFunding} balance.`}
+              </p>
+            </div>
+
+            <div className="grid grid-cols-3 gap-2">
+              <div className="col-span-2">
+                <label htmlFor="inv-note-input" className="sr-only">
+                  Investment note
+                </label>
+                <input
+                  id="inv-note-input"
+                  type="text"
+                  value={invNote}
+                  onChange={(e) => setInvNote(e.target.value)}
+                  placeholder="Note (e.g. Nifty Bees ETF)"
+                  className="min-h-[44px] w-full rounded-xl border border-slate-200 px-3 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none"
+                />
+              </div>
+              <div>
+                <label htmlFor="inv-date-input" className="sr-only">
+                  Investment date
+                </label>
+                <input
+                  id="inv-date-input"
+                  type="date"
+                  value={invDate}
+                  onChange={(e) => setInvDate(e.target.value)}
+                  className="min-h-[44px] w-full rounded-xl border border-slate-200 px-2 text-xs text-slate-700 focus:outline-none"
+                />
               </div>
             </div>
 
             <button
               type="submit"
-              disabled={parsedIncomeAmount <= 0}
-              className="pressable min-h-[52px] w-full rounded-2xl bg-emerald-700 text-base font-semibold text-white shadow-sm disabled:cursor-not-allowed disabled:opacity-40"
+              disabled={parsedInvAmount <= 0}
+              className="pressable min-h-[52px] w-full rounded-2xl bg-blue-700 text-base font-semibold text-white shadow-sm disabled:cursor-not-allowed disabled:opacity-40"
             >
-              Deposit {parsedIncomeAmount > 0 ? formatINR(parsedIncomeAmount) : 'Income'} & Allocate
+              {editingInvestment ? 'Update' : 'Log'}{' '}
+              {parsedInvAmount > 0 ? formatINR(parsedInvAmount) : 'Investment'}
             </button>
           </form>
         )}

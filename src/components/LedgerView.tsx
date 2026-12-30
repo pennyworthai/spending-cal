@@ -35,6 +35,8 @@ import {
   ExpenseEntry,
   FinanceState,
   FundingSource,
+  IncomeDeposit,
+  InvestmentEntry,
 } from '../types/finance';
 import { MoneyText } from './MoneyText';
 
@@ -43,6 +45,7 @@ interface LedgerViewProps {
   metrics: DashboardMetrics;
   userEmail?: string | null;
   syncStatus: 'local' | 'synced' | 'syncing' | 'offline' | 'error';
+  lastSyncError?: string | null;
   pinEnabled: boolean;
   onSyncNow?: () => void;
   onSignOut?: () => void;
@@ -51,6 +54,9 @@ interface LedgerViewProps {
   onLockNow: () => void;
   onToggleExpenseBucket: (expenseId: string, nextBucket: ExpenseBucket) => void;
   onEditExpense: (expense: ExpenseEntry) => void;
+  onEditDeposit: (deposit: IncomeDeposit) => void;
+  onEditInvestment: (entry: InvestmentEntry) => void;
+  onDeleteInvestment: (entryId: string) => void;
   onConfirmPlannedExpense: (expenseId: string) => void;
   onDeleteExpense: (expenseId: string) => void;
   onDeleteDeposit: (depositId: string) => void;
@@ -61,9 +67,23 @@ interface LedgerViewProps {
     borrowedDate: string;
     dueDate: string;
   }) => void;
+  onUpdateBridge: (
+    bridgeId: string,
+    payload: {
+      source: BridgeSource;
+      label: string;
+      amount: number;
+      borrowedDate: string;
+      dueDate: string;
+    }
+  ) => void;
   onToggleBridgeRepaid: (bridgeId: string) => void;
   onDeleteBridge: (bridgeId: string) => void;
   onAddFixedBill: (payload: { name: string; amount: number; dueDay: number }) => void;
+  onUpdateFixedBill: (
+    billId: string,
+    payload: { name: string; amount: number; dueDay: number }
+  ) => void;
   onToggleBillPaid: (billId: string) => void;
   onDeleteBill: (billId: string) => void;
   onCloseCycleSweep: () => void;
@@ -72,13 +92,22 @@ interface LedgerViewProps {
   onResetAll: () => void;
 }
 
-type FilterTab = 'all' | 'needs' | 'enjoyment' | 'planned' | 'credit_card' | 'untracked' | 'income';
+type FilterTab =
+  | 'all'
+  | 'needs'
+  | 'enjoyment'
+  | 'planned'
+  | 'credit_card'
+  | 'untracked'
+  | 'income'
+  | 'invest';
 
 export const LedgerView: React.FC<LedgerViewProps> = ({
   state,
   metrics,
   userEmail,
   syncStatus,
+  lastSyncError,
   pinEnabled,
   onSyncNow,
   onSignOut,
@@ -87,13 +116,18 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
   onLockNow,
   onToggleExpenseBucket,
   onEditExpense,
+  onEditDeposit,
+  onEditInvestment,
+  onDeleteInvestment,
   onConfirmPlannedExpense,
   onDeleteExpense,
   onDeleteDeposit,
   onAddBridge,
+  onUpdateBridge,
   onToggleBridgeRepaid,
   onDeleteBridge,
   onAddFixedBill,
+  onUpdateFixedBill,
   onToggleBillPaid,
   onDeleteBill,
   onCloseCycleSweep,
@@ -105,15 +139,18 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
   const [filter, setFilter] = useState<FilterTab>('all');
   const [query, setQuery] = useState('');
   const [showBillForm, setShowBillForm] = useState(false);
+  const [editingBillId, setEditingBillId] = useState<string | null>(null);
   const [billName, setBillName] = useState('');
   const [billAmount, setBillAmount] = useState('');
   const [billDueDay, setBillDueDay] = useState('5');
 
-  // Bridge / Credit Card manual entry form
+  // Bridge / Credit Card form (add + edit)
   const [showBridgeForm, setShowBridgeForm] = useState(false);
+  const [editingBridgeId, setEditingBridgeId] = useState<string | null>(null);
   const [bridgeSource, setBridgeSource] = useState<BridgeSource>('credit_card');
   const [bridgeLabel, setBridgeLabel] = useState('');
   const [bridgeAmount, setBridgeAmount] = useState('');
+  const [bridgeBorrowedDate, setBridgeBorrowedDate] = useState(() => toLocalDateISO());
   const [bridgeDueDate, setBridgeDueDate] = useState(() => addDaysISO(toLocalDateISO(), 30));
 
   const [confirmSweep, setConfirmSweep] = useState(false);
@@ -133,6 +170,14 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
   const expenseById = useMemo(
     () => new Map(state.expenses.map((e) => [e.id, e])),
     [state.expenses]
+  );
+  const depositById = useMemo(
+    () => new Map(state.deposits.map((d) => [d.id, d])),
+    [state.deposits]
+  );
+  const investmentById = useMemo(
+    () => new Map((state.investmentEntries ?? []).map((i) => [i.id, i])),
+    [state.investmentEntries]
   );
 
   const historyRollups = useMemo(() => computeHistoryRollups(state), [state]);
@@ -162,18 +207,32 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
           title: string;
           subtitle: string;
           amount: number;
+        }
+      | {
+          kind: 'investment';
+          id: string;
+          date: string;
+          createdAt: string;
+          title: string;
+          subtitle: string;
+          amount: number;
         };
 
     const list: LedgerItem[] = [];
 
-    if (filter !== 'income') {
+    if (filter !== 'income' && filter !== 'invest') {
       for (const exp of state.expenses) {
         const status = exp.entryStatus ?? 'spent';
         const funding = exp.fundingSource ?? 'bank';
         if (filter === 'needs' && exp.bucket !== 'needs') continue;
         if (filter === 'enjoyment' && exp.bucket !== 'enjoyment') continue;
         if (filter === 'planned' && status !== 'planned') continue;
-        if (filter === 'credit_card' && funding !== 'credit_card') continue;
+        if (
+          filter === 'credit_card' &&
+          funding !== 'credit_card' &&
+          funding !== 'emergency_bridge'
+        )
+          continue;
         if (filter === 'untracked' && exp.categoryId !== 'untracked') continue;
 
         const catLabel = getCategoryMeta(exp.categoryId).label;
@@ -207,8 +266,29 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
           date: dep.date,
           createdAt: dep.createdAt,
           title: fullTitle,
-          subtitle: '50/25/15/10 Deposit',
+          subtitle: dep.customSplit ? 'Custom Split Deposit' : 'Auto Split Deposit',
           amount: dep.amount,
+        });
+      }
+    }
+
+    if (filter === 'all' || filter === 'invest') {
+      for (const inv of state.investmentEntries ?? []) {
+        const fullTitle = inv.note
+          ? `${inv.assetNameSnapshot} — ${inv.note}`
+          : inv.assetNameSnapshot;
+        if (q && !fullTitle.toLowerCase().includes(q)) continue;
+        list.push({
+          kind: 'investment',
+          id: inv.id,
+          date: inv.date,
+          createdAt: inv.createdAt,
+          title: fullTitle,
+          subtitle:
+            inv.fundingSource === 'external'
+              ? 'Investment · Extra Cash'
+              : `Investment · ${inv.fundingSource.replace('_', ' ')}`,
+          amount: inv.amount,
         });
       }
     }
@@ -235,13 +315,19 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
     e.preventDefault();
     const amt = Number(billAmount);
     if (!billName.trim() || !Number.isFinite(amt) || amt <= 0) return;
-    onAddFixedBill({
+    const payload = {
       name: billName.trim(),
-      amount: amt,
+      amount: round2(amt),
       dueDay: Math.max(1, Math.min(31, Number(billDueDay) || 1)),
-    });
+    };
+    if (editingBillId) {
+      onUpdateFixedBill(editingBillId, payload);
+    } else {
+      onAddFixedBill(payload);
+    }
     setBillName('');
     setBillAmount('');
+    setEditingBillId(null);
     setShowBillForm(false);
   };
 
@@ -249,15 +335,21 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
     e.preventDefault();
     const amt = Number(bridgeAmount);
     if (!bridgeLabel.trim() || !Number.isFinite(amt) || amt <= 0 || !bridgeDueDate) return;
-    onAddBridge({
+    const payload = {
       source: bridgeSource,
       label: bridgeLabel.trim(),
-      amount: amt,
-      borrowedDate: metrics.todayDate,
+      amount: round2(amt),
+      borrowedDate: bridgeBorrowedDate || metrics.todayDate,
       dueDate: bridgeDueDate,
-    });
+    };
+    if (editingBridgeId) {
+      onUpdateBridge(editingBridgeId, payload);
+    } else {
+      onAddBridge(payload);
+    }
     setBridgeLabel('');
     setBridgeAmount('');
+    setEditingBridgeId(null);
     setShowBridgeForm(false);
   };
 
@@ -351,6 +443,23 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
           )}
         </div>
 
+        {syncStatus === 'error' && (
+          <div className="mt-3 flex items-center justify-between gap-2 rounded-2xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-900">
+            <span className="truncate">
+              Sync error: {lastSyncError || 'Could not reach Supabase — saved locally.'}
+            </span>
+            {onSyncNow && (
+              <button
+                type="button"
+                onClick={onSyncNow}
+                className="shrink-0 rounded-lg bg-rose-700 px-2.5 py-1 text-[11px] font-semibold text-white"
+              >
+                Retry Sync
+              </button>
+            )}
+          </div>
+        )}
+
         <div className="mt-3 flex flex-wrap gap-2">
           {pinEnabled ? (
             <>
@@ -429,7 +538,14 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
           </div>
           <button
             type="button"
-            onClick={() => setShowBridgeForm((v) => !v)}
+            onClick={() => {
+              setEditingBridgeId(null);
+              setBridgeLabel('');
+              setBridgeAmount('');
+              setBridgeBorrowedDate(metrics.todayDate);
+              setBridgeDueDate(addDaysISO(metrics.todayDate, 30));
+              setShowBridgeForm((v) => !v);
+            }}
             className="pressable inline-flex min-h-[38px] items-center gap-1 rounded-xl bg-amber-700 px-3 text-xs font-semibold text-white"
           >
             <Plus className="h-3.5 w-3.5" /> Add
@@ -478,23 +594,37 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
                 className="min-h-[42px] rounded-xl border border-slate-200 bg-white px-3 text-sm"
               />
             </div>
-            <div className="flex items-center justify-between gap-2">
-              <label htmlFor="manual-bridge-due" className="text-xs font-medium text-slate-600">
-                Exact Repayment Date
-              </label>
-              <input
-                id="manual-bridge-due"
-                type="date"
-                value={bridgeDueDate}
-                onChange={(e) => setBridgeDueDate(e.target.value)}
-                className="min-h-[40px] rounded-xl border border-slate-200 bg-white px-2.5 text-xs"
-              />
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label htmlFor="manual-bridge-borrowed" className="mb-0.5 block text-[11px] font-medium text-slate-600">
+                  Borrowed Date
+                </label>
+                <input
+                  id="manual-bridge-borrowed"
+                  type="date"
+                  value={bridgeBorrowedDate}
+                  onChange={(e) => setBridgeBorrowedDate(e.target.value)}
+                  className="min-h-[40px] w-full rounded-xl border border-slate-200 bg-white px-2 text-xs"
+                />
+              </div>
+              <div>
+                <label htmlFor="manual-bridge-due" className="mb-0.5 block text-[11px] font-medium text-slate-600">
+                  Repayment Date
+                </label>
+                <input
+                  id="manual-bridge-due"
+                  type="date"
+                  value={bridgeDueDate}
+                  onChange={(e) => setBridgeDueDate(e.target.value)}
+                  className="min-h-[40px] w-full rounded-xl border border-slate-200 bg-white px-2 text-xs"
+                />
+              </div>
             </div>
             <button
               type="submit"
               className="pressable min-h-[42px] w-full rounded-xl bg-amber-800 text-xs font-semibold text-white"
             >
-              Save Repayment Reminder
+              {editingBridgeId ? 'Update Repayment Reminder' : 'Save Repayment Reminder'}
             </button>
           </form>
         )}
@@ -532,10 +662,26 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
                     </div>
                   </div>
                 </button>
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-1">
                   <span className="font-bold text-slate-950">
                     <MoneyText amount={bridge.amount} privacyBlur={privacy} />
                   </span>
+                  <button
+                    type="button"
+                    aria-label={`Edit bridge ${bridge.label}`}
+                    onClick={() => {
+                      setEditingBridgeId(bridge.id);
+                      setBridgeSource(bridge.source);
+                      setBridgeLabel(bridge.label);
+                      setBridgeAmount(String(bridge.amount));
+                      setBridgeBorrowedDate(bridge.borrowedDate);
+                      setBridgeDueDate(bridge.dueDate);
+                      setShowBridgeForm(true);
+                    }}
+                    className="pressable flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-white hover:text-slate-800"
+                  >
+                    <Pencil className="h-3.5 w-3.5" />
+                  </button>
                   <button
                     type="button"
                     aria-label={`Delete ${bridge.label}`}
@@ -572,9 +718,10 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
               ['needs', 'Needs 50%'],
               ['enjoyment', 'Enjoy 10%'],
               ['planned', 'Planned'],
-              ['credit_card', 'Credit Card'],
+              ['credit_card', 'Card / Bridge'],
               ['untracked', 'Untracked'],
               ['income', 'Income'],
+              ['invest', 'Invest'],
             ] as const
           ).map(([key, label]) => (
             <button
@@ -676,36 +823,50 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
                       <div className="flex items-center gap-1.5">
                         <span
                           className={`text-sm font-semibold ${
-                            item.kind === 'income' ? 'text-emerald-700' : 'text-slate-950'
+                            item.kind === 'income'
+                              ? 'text-emerald-700'
+                              : item.kind === 'investment'
+                                ? 'text-blue-700'
+                                : 'text-slate-950'
                           }`}
                         >
                           {item.kind === 'income'
                             ? '+'
-                            : item.entryStatus === 'planned'
+                            : item.kind === 'investment'
                               ? ''
-                              : '-'}
+                              : item.entryStatus === 'planned'
+                                ? ''
+                                : '-'}
                           <MoneyText amount={item.amount} privacyBlur={privacy} />
                         </span>
-                        {item.kind === 'expense' && (
-                          <button
-                            type="button"
-                            aria-label={`Edit ${item.title}`}
-                            onClick={() => {
+                        <button
+                          type="button"
+                          aria-label={`Edit ${item.title}`}
+                          onClick={() => {
+                            if (item.kind === 'expense') {
                               const found = expenseById.get(item.id);
                               if (found) onEditExpense(found);
-                            }}
-                            className="pressable flex h-8 w-8 items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100 hover:text-slate-800"
-                          >
-                            <Pencil className="h-3.5 w-3.5" />
-                          </button>
-                        )}
+                            } else if (item.kind === 'income') {
+                              const found = depositById.get(item.id);
+                              if (found) onEditDeposit(found);
+                            } else {
+                              const found = investmentById.get(item.id);
+                              if (found) onEditInvestment(found);
+                            }
+                          }}
+                          className="pressable flex h-8 w-8 items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100 hover:text-slate-800"
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                        </button>
                         <button
                           type="button"
                           aria-label={`Delete ${item.title}`}
                           onClick={() =>
                             item.kind === 'expense'
                               ? onDeleteExpense(item.id)
-                              : onDeleteDeposit(item.id)
+                              : item.kind === 'income'
+                                ? onDeleteDeposit(item.id)
+                                : onDeleteInvestment(item.id)
                           }
                           className="pressable flex h-9 w-9 items-center justify-center rounded-xl text-slate-400 hover:bg-rose-50 hover:text-rose-600"
                         >
@@ -735,7 +896,13 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
           </div>
           <button
             type="button"
-            onClick={() => setShowBillForm((v) => !v)}
+            onClick={() => {
+              setEditingBillId(null);
+              setBillName('');
+              setBillAmount('');
+              setBillDueDay('5');
+              setShowBillForm((v) => !v);
+            }}
             className="pressable inline-flex min-h-[38px] items-center gap-1 rounded-xl bg-slate-900 px-3 text-xs font-semibold text-white"
           >
             <Plus className="h-3.5 w-3.5" /> Add Bill
@@ -774,7 +941,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
               type="submit"
               className="pressable col-span-4 min-h-[42px] rounded-xl bg-blue-700 text-xs font-semibold text-white"
             >
-              Save Fixed Bill
+              {editingBillId ? 'Update Fixed Bill' : 'Save Fixed Bill'}
             </button>
           </form>
         )}
@@ -807,10 +974,24 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
                     </div>
                   </div>
                 </button>
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-1">
                   <span className="text-sm font-semibold text-slate-900">
                     <MoneyText amount={bill.amount} privacyBlur={privacy} />
                   </span>
+                  <button
+                    type="button"
+                    aria-label={`Edit bill ${bill.name}`}
+                    onClick={() => {
+                      setEditingBillId(bill.id);
+                      setBillName(bill.name);
+                      setBillAmount(String(bill.amount));
+                      setBillDueDay(String(bill.dueDay));
+                      setShowBillForm(true);
+                    }}
+                    className="pressable flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-white hover:text-slate-800"
+                  >
+                    <Pencil className="h-3.5 w-3.5" />
+                  </button>
                   <button
                     type="button"
                     aria-label={`Remove bill ${bill.name}`}
@@ -968,6 +1149,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
                 const isExpanded = expandedArchiveId === rec.id;
                 const dailyExpenses = rec.archivedDetails?.expenses ?? [];
                 const dailyDeposits = rec.archivedDetails?.deposits ?? [];
+                const dailyInvestments = rec.archivedDetails?.investmentEntries ?? [];
                 return (
                   <div key={rec.id} className="rounded-2xl bg-slate-50 px-3 py-2.5 text-xs">
                     <button
@@ -1001,6 +1183,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
                       <div className="mt-2.5 space-y-1.5 border-t border-slate-200/70 pt-2">
                         <div className="text-[11px] font-medium text-slate-600">
                           {dailyDeposits.length} deposit(s) · {dailyExpenses.length} expense(s)
+                          {dailyInvestments.length > 0 ? ` · ${dailyInvestments.length} investment(s)` : ''}
                         </div>
                         {dailyDeposits.length > 0 && (
                           <div className="space-y-1 pt-1">
@@ -1037,6 +1220,26 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
                                   </span>
                                   <span className="tabular-nums font-semibold">
                                     -<MoneyText amount={exp.amount} privacyBlur={privacy} />
+                                  </span>
+                                </div>
+                              ))}
+                          </div>
+                        )}
+                        {dailyInvestments.length > 0 && (
+                          <div className="space-y-1 pt-1">
+                            <div className="text-[10px] font-semibold uppercase tracking-wide text-blue-700">
+                              Investments
+                            </div>
+                            {[...dailyInvestments]
+                              .sort((a, b) => b.date.localeCompare(a.date))
+                              .map((inv) => (
+                                <div key={inv.id} className="flex justify-between text-[11px] text-blue-800">
+                                  <span className="truncate pr-2">
+                                    {formatDateShort(inv.date)} · {inv.assetNameSnapshot}
+                                    {inv.note ? ` — ${inv.note}` : ''}
+                                  </span>
+                                  <span className="tabular-nums font-semibold">
+                                    <MoneyText amount={inv.amount} privacyBlur={privacy} />
                                   </span>
                                 </div>
                               ))}

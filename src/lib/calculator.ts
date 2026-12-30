@@ -1,5 +1,7 @@
 import {
+  AllocationRuleConfig,
   AssetAllocationDetail,
+  BucketAmounts,
   CategoryMeta,
   CategorySpendSummary,
   ClosedCycleRecord,
@@ -18,6 +20,60 @@ export const RULE_WEIGHTS = {
   emergency: 0.15,
   enjoyment: 0.1,
 } as const;
+
+export const DEFAULT_RULE_CONFIG: AllocationRuleConfig = {
+  needs: 50,
+  investment: 25,
+  emergency: 15,
+  enjoyment: 10,
+};
+
+export const ZERO_BUCKET_AMOUNTS: BucketAmounts = {
+  needs: 0,
+  investment: 0,
+  emergency: 0,
+  enjoyment: 0,
+};
+
+function safeFinite(val: unknown, fallback = 0): number {
+  const num = Number(val);
+  return Number.isFinite(num) ? round2(num) : fallback;
+}
+
+export function resolveRuleConfig(raw?: Partial<AllocationRuleConfig> | null): AllocationRuleConfig {
+  if (!raw) return DEFAULT_RULE_CONFIG;
+  const candidate: AllocationRuleConfig = {
+    needs: safeFinite(raw.needs, -1),
+    investment: safeFinite(raw.investment, -1),
+    emergency: safeFinite(raw.emergency, -1),
+    enjoyment: safeFinite(raw.enjoyment, -1),
+  };
+  if (
+    candidate.needs < 0 ||
+    candidate.investment < 0 ||
+    candidate.emergency < 0 ||
+    candidate.enjoyment < 0
+  ) {
+    return DEFAULT_RULE_CONFIG;
+  }
+  const sum = round2(
+    candidate.needs + candidate.investment + candidate.emergency + candidate.enjoyment
+  );
+  if (Math.abs(sum - 100) > 0.05) {
+    return DEFAULT_RULE_CONFIG;
+  }
+  return candidate;
+}
+
+export function isValidCustomSplit(amount: number, split?: Partial<BucketAmounts> | null): boolean {
+  if (!split || !Number.isFinite(amount) || amount <= 0) return false;
+  const n = safeFinite(split.needs, -1);
+  const inv = safeFinite(split.investment, -1);
+  const emg = safeFinite(split.emergency, -1);
+  const enj = safeFinite(split.enjoyment, -1);
+  if (n < 0 || inv < 0 || emg < 0 || enj < 0) return false;
+  return Math.abs(round2(n + inv + emg + enj) - round2(amount)) <= 0.05;
+}
 
 export const MICRO_SPEND_THRESHOLD = 250;
 
@@ -229,16 +285,20 @@ export function getCategoryMeta(id: ExpenseCategoryId): CategoryMeta {
   return EXPENSE_CATEGORIES.find((c) => c.id === id) ?? EXPENSE_CATEGORIES[EXPENSE_CATEGORIES.length - 1];
 }
 
-export function splitDepositBase(amount: number): {
+export function splitDepositBase(
+  amount: number,
+  ruleConfig: AllocationRuleConfig = DEFAULT_RULE_CONFIG
+): {
   needs: number;
   investmentBase: number;
   rawEmergency15: number;
   enjoyment: number;
 } {
+  const safeRule = resolveRuleConfig(ruleConfig);
   const safeAmount = Math.max(0, round2(amount));
-  const needs = round2(safeAmount * RULE_WEIGHTS.needs);
-  const investmentBase = round2(safeAmount * RULE_WEIGHTS.investment);
-  const rawEmergency15 = round2(safeAmount * RULE_WEIGHTS.emergency);
+  const needs = round2(safeAmount * (safeRule.needs / 100));
+  const investmentBase = round2(safeAmount * (safeRule.investment / 100));
+  const rawEmergency15 = round2(safeAmount * (safeRule.emergency / 100));
   const enjoyment = round2(safeAmount - needs - investmentBase - rawEmergency15);
   return { needs, investmentBase, rawEmergency15, enjoyment };
 }
@@ -247,6 +307,14 @@ export function computeDashboardMetrics(
   state: FinanceState,
   todayStr: string = toLocalDateISO()
 ): DashboardMetrics {
+  const ruleConfig = resolveRuleConfig(state.ruleConfig);
+  const bucketAdjustments: BucketAmounts = {
+    needs: safeFinite(state.bucketAdjustments?.needs, 0),
+    investment: safeFinite(state.bucketAdjustments?.investment, 0),
+    emergency: safeFinite(state.bucketAdjustments?.emergency, 0),
+    enjoyment: safeFinite(state.bucketAdjustments?.enjoyment, 0),
+  };
+
   const emergencyTarget = round2(
     Math.max(0, state.emergency.monthlyNeedsBaseline) * Math.max(1, state.emergency.targetMonths)
   );
@@ -259,20 +327,52 @@ export function computeDashboardMetrics(
 
   const depositAllocations: Record<string, ComputedDepositAllocation> = {};
   let totalCycleIncome = 0;
-  let allocatedNeeds = 0;
+  let autoAllocatedNeeds = 0;
   let allocatedInvestmentBase = 0;
   let allocatedInvestmentOverflow = 0;
-  let allocatedEmergency = 0;
-  let allocatedEnjoyment = 0;
+  let autoAllocatedEmergency = 0;
+  let autoAllocatedEnjoyment = 0;
 
   for (const deposit of sortedDeposits) {
-    const base = splitDepositBase(deposit.amount);
+    const prevEmergency = runningEmergency;
+    const useCustom = Boolean(deposit.customSplit && isValidCustomSplit(deposit.amount, deposit.customSplit));
+
+    if (useCustom && deposit.customSplit) {
+      const needs = Math.max(0, safeFinite(deposit.customSplit.needs, 0));
+      const investmentTotal = Math.max(0, safeFinite(deposit.customSplit.investment, 0));
+      const emergencyAllocated = Math.max(0, safeFinite(deposit.customSplit.emergency, 0));
+      const enjoyment = Math.max(0, safeFinite(deposit.customSplit.enjoyment, 0));
+      runningEmergency = round2(runningEmergency + emergencyAllocated);
+      const emergencyFulfilledOnThisDeposit =
+        emergencyTarget > 0 && prevEmergency < emergencyTarget && runningEmergency >= emergencyTarget;
+
+      depositAllocations[deposit.id] = {
+        depositId: deposit.id,
+        needs,
+        investmentBase: investmentTotal,
+        rawEmergency15: emergencyAllocated,
+        emergencyAllocated,
+        emergencyOverflowToInvestment: 0,
+        investmentTotal,
+        enjoyment,
+        emergencyFulfilledOnThisDeposit,
+        isCustomSplit: true,
+      };
+
+      totalCycleIncome = round2(totalCycleIncome + deposit.amount);
+      autoAllocatedNeeds = round2(autoAllocatedNeeds + needs);
+      allocatedInvestmentBase = round2(allocatedInvestmentBase + investmentTotal);
+      autoAllocatedEmergency = round2(autoAllocatedEmergency + emergencyAllocated);
+      autoAllocatedEnjoyment = round2(autoAllocatedEnjoyment + enjoyment);
+      continue;
+    }
+
+    const base = splitDepositBase(deposit.amount, ruleConfig);
     const gap = Math.max(0, round2(emergencyTarget - runningEmergency));
     const emergencyAllocated = Math.min(base.rawEmergency15, gap);
     const emergencyOverflowToInvestment = round2(base.rawEmergency15 - emergencyAllocated);
     const investmentTotal = round2(base.investmentBase + emergencyOverflowToInvestment);
 
-    const prevEmergency = runningEmergency;
     runningEmergency = round2(runningEmergency + emergencyAllocated);
     const emergencyFulfilledOnThisDeposit =
       emergencyTarget > 0 && prevEmergency < emergencyTarget && runningEmergency >= emergencyTarget;
@@ -287,19 +387,66 @@ export function computeDashboardMetrics(
       investmentTotal,
       enjoyment: base.enjoyment,
       emergencyFulfilledOnThisDeposit,
+      isCustomSplit: false,
     };
 
     totalCycleIncome = round2(totalCycleIncome + deposit.amount);
-    allocatedNeeds = round2(allocatedNeeds + base.needs);
+    autoAllocatedNeeds = round2(autoAllocatedNeeds + base.needs);
     allocatedInvestmentBase = round2(allocatedInvestmentBase + base.investmentBase);
     allocatedInvestmentOverflow = round2(allocatedInvestmentOverflow + emergencyOverflowToInvestment);
-    allocatedEmergency = round2(allocatedEmergency + emergencyAllocated);
-    allocatedEnjoyment = round2(allocatedEnjoyment + base.enjoyment);
+    autoAllocatedEmergency = round2(autoAllocatedEmergency + emergencyAllocated);
+    autoAllocatedEnjoyment = round2(autoAllocatedEnjoyment + base.enjoyment);
   }
 
-  const allocatedInvestmentTotal = round2(allocatedInvestmentBase + allocatedInvestmentOverflow);
+  const autoAllocatedInvestmentTotal = round2(allocatedInvestmentBase + allocatedInvestmentOverflow);
 
-  // Fixed bills inside 50% Needs
+  // Apply manual bucket adjustments on top of auto/custom deposit splits
+  const allocatedNeeds = round2(autoAllocatedNeeds + bucketAdjustments.needs);
+  const allocatedInvestmentTotal = round2(autoAllocatedInvestmentTotal + bucketAdjustments.investment);
+  const allocatedEmergency = round2(autoAllocatedEmergency + bucketAdjustments.emergency);
+  const allocatedEnjoyment = round2(autoAllocatedEnjoyment + bucketAdjustments.enjoyment);
+  runningEmergency = Math.max(0, round2(runningEmergency + bucketAdjustments.emergency));
+
+  // Itemized Investment Entries (actual & extra buys like ₹2,000 ETF)
+  const investmentEntries = state.investmentEntries ?? [];
+  let investedFromPool = 0;
+  let investedFromNeeds = 0;
+  let investedFromEnjoyment = 0;
+  let investedFromEmergency = 0;
+  let extraInvestedOutsidePool = 0;
+  const entriesByAsset = new Map<string, { total: number; count: number }>();
+
+  for (const entry of investmentEntries) {
+    const amt = Math.max(0, safeFinite(entry.amount, 0));
+    if (amt <= 0) continue;
+    if (entry.fundingSource === 'needs') {
+      investedFromNeeds = round2(investedFromNeeds + amt);
+    } else if (entry.fundingSource === 'enjoyment') {
+      investedFromEnjoyment = round2(investedFromEnjoyment + amt);
+    } else if (entry.fundingSource === 'emergency') {
+      investedFromEmergency = round2(investedFromEmergency + amt);
+    } else if (entry.fundingSource === 'external') {
+      extraInvestedOutsidePool = round2(extraInvestedOutsidePool + amt);
+    } else {
+      investedFromPool = round2(investedFromPool + amt);
+    }
+    const prev = entriesByAsset.get(entry.assetId) ?? { total: 0, count: 0 };
+    entriesByAsset.set(entry.assetId, {
+      total: round2(prev.total + amt),
+      count: prev.count + 1,
+    });
+  }
+
+  const totalActualInvestedCycle = round2(
+    investedFromPool +
+      investedFromNeeds +
+      investedFromEnjoyment +
+      investedFromEmergency +
+      extraInvestedOutsidePool
+  );
+  const uninvestedPoolRemaining = Math.max(0, round2(allocatedInvestmentTotal - investedFromPool));
+
+  // Fixed bills inside Needs
   const activeBills = state.fixedBills.filter((b) => b.active);
   const fixedBillsTotal = round2(activeBills.reduce((sum, b) => sum + Math.max(0, b.amount), 0));
   const fixedBillsPaid = round2(
@@ -330,13 +477,26 @@ export function computeDashboardMetrics(
       .reduce((s, e) => s + Math.max(0, e.amount), 0)
   );
 
-  const remainingDailyNeeds = round2(allocatedNeeds - fixedBillsTotal - bankNeedsSpent);
+  const remainingDailyNeeds = round2(
+    allocatedNeeds - fixedBillsTotal - bankNeedsSpent - investedFromNeeds
+  );
   const needsOverspend = remainingDailyNeeds < 0 ? round2(Math.abs(remainingDailyNeeds)) : 0;
 
-  const remainingEnjoyment = round2(allocatedEnjoyment - bankEnjoymentSpent);
+  const remainingEnjoyment = round2(
+    allocatedEnjoyment - bankEnjoymentSpent - investedFromEnjoyment
+  );
   const enjoymentOverspend = remainingEnjoyment < 0 ? round2(Math.abs(remainingEnjoyment)) : 0;
 
-  const bankAvailableTotal = round2(Math.max(0, remainingDailyNeeds) + Math.max(0, remainingEnjoyment));
+  const bankAvailableTotal = round2(
+    Math.max(0, remainingDailyNeeds) + Math.max(0, remainingEnjoyment)
+  );
+  const expectedBankCash = round2(
+    bankAvailableTotal + fixedBillsUnpaid + uninvestedPoolRemaining
+  );
+  const bankCashDiff =
+    state.bankBalanceAnchor && Number.isFinite(state.bankBalanceAnchor.amount)
+      ? round2(state.bankBalanceAnchor.amount - expectedBankCash)
+      : null;
   const isZeroBalanceDrySpell = bankAvailableTotal <= 0;
 
   // Bridges & Credit Card Liability Tracking
@@ -469,8 +629,8 @@ export function computeDashboardMetrics(
 
   const noSpendCount = (state.noSpendDates ?? []).length;
 
-  // Emergency Fund Status
-  const emergencyCurrentBalance = runningEmergency;
+  // Emergency Fund Status (deducts investments explicitly funded from Emergency Shield)
+  const emergencyCurrentBalance = Math.max(0, round2(runningEmergency - investedFromEmergency));
   const emergencyRemainingGap = Math.max(0, round2(emergencyTarget - emergencyCurrentBalance));
   const emergencyPercentComplete =
     emergencyTarget > 0 ? Math.min(100, round2((emergencyCurrentBalance / emergencyTarget) * 100)) : 100;
@@ -480,9 +640,14 @@ export function computeDashboardMetrics(
       : 0;
   const isEmergencyFunded = emergencyTarget > 0 ? emergencyCurrentBalance >= emergencyTarget : true;
 
-  const activeRuleRatios = isEmergencyFunded
-    ? { needs: 50, investment: 40, emergency: 0, enjoyment: 10 }
-    : { needs: 50, investment: 25, emergency: 15, enjoyment: 10 };
+  const activeRuleRatios: AllocationRuleConfig = isEmergencyFunded
+    ? {
+        needs: ruleConfig.needs,
+        investment: round2(ruleConfig.investment + ruleConfig.emergency),
+        emergency: 0,
+        enjoyment: ruleConfig.enjoyment,
+      }
+    : ruleConfig;
 
   // Income Stream Summaries
   const streamSummaries: StreamSummary[] = state.incomeStreams
@@ -503,24 +668,44 @@ export function computeDashboardMetrics(
   const assetSplitSumPercent = round2(
     state.investmentAssets.reduce((sum, asset) => sum + Math.max(0, asset.percent), 0)
   );
+  const nonZeroLastIndex = (() => {
+    for (let i = state.investmentAssets.length - 1; i >= 0; i--) {
+      if (Math.max(0, state.investmentAssets[i].percent) > 0) return i;
+    }
+    return -1;
+  })();
   let assignedSoFar = 0;
   const assetAllocations: AssetAllocationDetail[] = state.investmentAssets.map((asset, index) => {
-    const normalizedRatio =
-      assetSplitSumPercent > 0 ? Math.max(0, asset.percent) / assetSplitSumPercent : 0;
-    const isLast = index === state.investmentAssets.length - 1;
-    const targetAmount = isLast
-      ? Math.max(0, round2(allocatedInvestmentTotal - assignedSoFar))
-      : round2(allocatedInvestmentTotal * normalizedRatio);
+    const rawPct = Math.max(0, asset.percent);
+    const normalizedRatio = assetSplitSumPercent > 0 ? rawPct / assetSplitSumPercent : 0;
+    const effectivePercent = round2(normalizedRatio * 100);
+    const targetAmount =
+      assetSplitSumPercent <= 0 || rawPct <= 0
+        ? 0
+        : index === nonZeroLastIndex
+          ? Math.max(0, round2(Math.max(0, allocatedInvestmentTotal) - assignedSoFar))
+          : round2(Math.max(0, allocatedInvestmentTotal) * normalizedRatio);
     assignedSoFar = round2(assignedSoFar + targetAmount);
+
+    const entryBucket = entriesByAsset.get(asset.id);
     const status = state.investmentTransfers[asset.id];
-    const completed = Boolean(status?.completed);
-    const actualAmount =
-      status?.actualAmount !== undefined ? round2(status.actualAmount) : completed ? targetAmount : 0;
+    const hasEntries = Boolean(entryBucket && entryBucket.count > 0);
+    const completed = hasEntries ? true : Boolean(status?.completed);
+    const actualAmount = hasEntries
+      ? entryBucket!.total
+      : status?.actualAmount !== undefined
+        ? round2(status.actualAmount)
+        : completed
+          ? targetAmount
+          : 0;
+
     return {
       asset,
+      effectivePercent,
       targetAmount,
       completed,
       actualAmount,
+      entryCount: entryBucket?.count ?? 0,
     };
   });
 
@@ -542,7 +727,13 @@ export function computeDashboardMetrics(
   const toInvestment = round2(totalSweepable - toEmergency);
 
   return {
+    ruleConfig,
+    bucketAdjustments,
     totalCycleIncome,
+    autoAllocatedNeeds,
+    autoAllocatedInvestmentTotal,
+    autoAllocatedEmergency,
+    autoAllocatedEnjoyment,
     allocatedNeeds,
     allocatedInvestmentBase,
     allocatedInvestmentOverflow,
@@ -560,7 +751,16 @@ export function computeDashboardMetrics(
     bankEnjoymentSpent,
     remainingEnjoyment,
     enjoymentOverspend,
+    investedFromPool,
+    investedFromNeeds,
+    investedFromEnjoyment,
+    investedFromEmergency,
+    extraInvestedOutsidePool,
+    totalActualInvestedCycle,
+    uninvestedPoolRemaining,
     bankAvailableTotal,
+    expectedBankCash,
+    bankCashDiff,
     isZeroBalanceDrySpell,
     pendingBridges,
     pendingBridgeTotal,
@@ -647,6 +847,7 @@ export function closeCurrentCycleAndSweep(
     archivedDetails: {
       deposits: state.deposits,
       expenses: state.expenses,
+      investmentEntries: state.investmentEntries ?? [],
     },
   };
 
@@ -662,6 +863,11 @@ export function closeCurrentCycleAndSweep(
       year: 'numeric',
     }) + ' Cycle';
 
+  const investedRolled =
+    metrics.totalActualInvestedCycle > 0
+      ? metrics.totalActualInvestedCycle
+      : Math.max(0, metrics.allocatedInvestmentTotal);
+
   return {
     ...state,
     cycle: {
@@ -672,16 +878,18 @@ export function closeCurrentCycleAndSweep(
     },
     deposits: [],
     expenses: [],
+    investmentEntries: [],
     noSpendDates: [],
     dailyCheckins: {},
     investmentTransfers: {},
+    bucketAdjustments: { ...ZERO_BUCKET_AMOUNTS },
     fixedBills: state.fixedBills.map((bill) => ({ ...bill, paidInCycle: false })),
     emergency: {
       ...state.emergency,
       startingBalance: round2(metrics.emergencyCurrentBalance + metrics.sweepPreview.toEmergency),
     },
     cumulativeInvestedTotal: round2(
-      state.cumulativeInvestedTotal + metrics.allocatedInvestmentTotal + metrics.sweepPreview.toInvestment
+      state.cumulativeInvestedTotal + investedRolled + metrics.sweepPreview.toInvestment
     ),
     closedCycles: [closedRecord, ...state.closedCycles],
   };

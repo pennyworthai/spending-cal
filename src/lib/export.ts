@@ -63,6 +63,29 @@ export function buildTransactionsCsv(state: FinanceState): string {
     ]);
   }
 
+  for (const inv of state.investmentEntries ?? []) {
+    rows.push([
+      'Investment',
+      inv.date,
+      inv.note ? `${inv.assetNameSnapshot} — ${inv.note}` : inv.assetNameSnapshot,
+      'Investment',
+      inv.assetNameSnapshot,
+      'Invested',
+      inv.fundingSource === 'external'
+        ? 'Extra Outside Cash'
+        : inv.fundingSource === 'needs'
+          ? 'Needs Pool'
+          : inv.fundingSource === 'enjoyment'
+            ? 'Enjoyment Pool'
+            : inv.fundingSource === 'emergency'
+              ? 'Emergency Shield'
+              : 'Investment Pool',
+      '',
+      inv.amount.toFixed(2),
+      formatINR(inv.amount),
+    ]);
+  }
+
   // UTF-8 BOM for clean Excel rendering of ₹ symbol
   return '\uFEFF' + rows.map((row) => row.map(escapeCsvCell).join(',')).join('\r\n');
 }

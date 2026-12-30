@@ -2,14 +2,22 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   CheckCircle2,
   Circle,
+  Pencil,
   Plus,
   RefreshCw,
   SlidersHorizontal,
+  Trash2,
   TrendingUp,
 } from 'lucide-react';
 import { calculateCompoundProjection } from '../lib/compound';
-import { formatCompactINR, round2 } from '../lib/format';
-import { DashboardMetrics, FinanceState, InvestmentAsset } from '../types/finance';
+import { formatCompactINR, formatDateShort, round2 } from '../lib/format';
+import {
+  DashboardMetrics,
+  FinanceState,
+  InvestmentAsset,
+  InvestmentEntry,
+  InvestmentFundingSource,
+} from '../types/finance';
 import { MoneyText } from './MoneyText';
 
 interface InvestViewProps {
@@ -17,19 +25,38 @@ interface InvestViewProps {
   metrics: DashboardMetrics;
   onToggleAssetTransfer: (assetId: string, targetAmount: number) => void;
   onUpdateInvestmentAssets: (assets: InvestmentAsset[]) => void;
+  onOpenLogInvestment: (assetId?: string, funding?: InvestmentFundingSource) => void;
+  onEditInvestment: (entry: InvestmentEntry) => void;
+  onDeleteInvestment: (entryId: string) => void;
+  onUpdateCumulativeInvested: (val: number) => void;
+  onOpenBucketControls: (tab?: 'bank' | 'rule' | 'transfer') => void;
   onUpdateSettings: (patch: Partial<FinanceState['settings']>) => void;
 }
+
+const FUNDING_LABELS: Record<InvestmentFundingSource, string> = {
+  investment_pool: 'Invest Pool',
+  needs: 'Needs',
+  enjoyment: 'Enjoyment',
+  emergency: 'Emergency',
+  external: 'Extra Cash',
+};
 
 export const InvestView: React.FC<InvestViewProps> = ({
   state,
   metrics,
   onToggleAssetTransfer,
   onUpdateInvestmentAssets,
+  onOpenLogInvestment,
+  onEditInvestment,
+  onDeleteInvestment,
+  onUpdateCumulativeInvested,
+  onOpenBucketControls,
   onUpdateSettings,
 }) => {
   const privacy = state.settings.privacyBlur;
   const [editingSplits, setEditingSplits] = useState(false);
   const [newAssetName, setNewAssetName] = useState('');
+  const [confirmDeleteAssetId, setConfirmDeleteAssetId] = useState<string | null>(null);
 
   // Compound Projector Controls
   const defaultPace = useMemo(() => {
@@ -78,6 +105,18 @@ export const InvestView: React.FC<InvestViewProps> = ({
     onUpdateInvestmentAssets(
       state.investmentAssets.map((a) => (a.id === assetId ? { ...a, percent: safeVal } : a))
     );
+  };
+
+  const handleAssetPatch = (assetId: string, patch: Partial<InvestmentAsset>) => {
+    onUpdateInvestmentAssets(
+      state.investmentAssets.map((a) => (a.id === assetId ? { ...a, ...patch } : a))
+    );
+  };
+
+  const handleDeleteAsset = (assetId: string) => {
+    if (state.investmentAssets.length <= 1) return;
+    onUpdateInvestmentAssets(state.investmentAssets.filter((a) => a.id !== assetId));
+    setConfirmDeleteAssetId(null);
   };
 
   const handleAutoBalance = () => {
@@ -151,16 +190,25 @@ export const InvestView: React.FC<InvestViewProps> = ({
     <div className="space-y-4">
       {/* Header Summary */}
       <section className="frosted-card rounded-3xl p-4">
-        <div className="flex items-start justify-between">
+        <div className="flex items-start justify-between gap-2">
           <div>
-            <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-700">
-              {metrics.activeRuleRatios.investment}% Investment Allocation
-            </span>
+            <div className="flex items-center gap-1.5">
+              <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-700">
+                {metrics.activeRuleRatios.investment}% Target Pool
+              </span>
+              <button
+                type="button"
+                onClick={() => onOpenBucketControls('rule')}
+                className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-700"
+              >
+                Edit Rule %
+              </button>
+            </div>
             <div className="display-balance mt-2 text-3xl font-bold text-slate-950">
               <MoneyText amount={metrics.allocatedInvestmentTotal} privacyBlur={privacy} />
             </div>
             <p className="mt-1 text-xs text-slate-500">
-              25% base (<MoneyText amount={metrics.allocatedInvestmentBase} privacyBlur={privacy} />)
+              Base (<MoneyText amount={metrics.allocatedInvestmentBase} privacyBlur={privacy} />)
               {metrics.allocatedInvestmentOverflow > 0 && (
                 <>
                   {' '}
@@ -168,6 +216,13 @@ export const InvestView: React.FC<InvestViewProps> = ({
                   <span className="font-semibold text-emerald-700">
                     <MoneyText amount={metrics.allocatedInvestmentOverflow} privacyBlur={privacy} /> overflow
                   </span>
+                </>
+              )}
+              {metrics.bucketAdjustments.investment !== 0 && (
+                <>
+                  {' '}
+                  · Manual {metrics.bucketAdjustments.investment > 0 ? '+' : ''}
+                  <MoneyText amount={metrics.bucketAdjustments.investment} privacyBlur={privacy} />
                 </>
               )}
             </p>
@@ -179,17 +234,38 @@ export const InvestView: React.FC<InvestViewProps> = ({
             </div>
           </div>
         </div>
+
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3">
+          <div className="text-xs text-slate-600">
+            Actual this cycle:{' '}
+            <strong className="text-emerald-800">
+              <MoneyText amount={metrics.totalActualInvestedCycle} privacyBlur={privacy} />
+            </strong>
+            {metrics.extraInvestedOutsidePool > 0 && (
+              <span className="ml-1.5 rounded-full bg-blue-50 px-2 py-0.5 text-[10px] font-semibold text-blue-700">
+                +<MoneyText amount={metrics.extraInvestedOutsidePool} privacyBlur={privacy} /> extra
+              </span>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={() => onOpenLogInvestment(undefined, 'external')}
+            className="pressable inline-flex min-h-[38px] items-center gap-1 rounded-xl bg-emerald-700 px-3 text-xs font-semibold text-white"
+          >
+            <Plus className="h-3.5 w-3.5" /> Log Buy / Extra
+          </button>
+        </div>
       </section>
 
-      {/* 5-Asset Sub-Split & Monthly Transfer Checklist */}
+      {/* Asset Sub-Splits & Monthly Transfer Checklist */}
       <section className="frosted-card rounded-3xl p-4">
         <div className="mb-3 flex items-center justify-between gap-2">
           <div>
             <h2 className="text-sm font-semibold text-slate-950">
-              Asset Sub-Splits & Transfers
+              Asset Sub-Splits &amp; Buys
             </h2>
             <p className="text-xs text-slate-500">
-              Tap an asset once you execute the SIP / buy order
+              Log exact ₹ buys (e.g. ₹2,000 ETF) or edit name, %, CAGR &amp; assets
             </p>
           </div>
           <button
@@ -198,17 +274,21 @@ export const InvestView: React.FC<InvestViewProps> = ({
             className="pressable inline-flex min-h-[38px] items-center gap-1 rounded-xl bg-slate-100 px-3 text-xs font-semibold text-slate-700"
           >
             <SlidersHorizontal className="h-3.5 w-3.5" />
-            {editingSplits ? 'Done' : 'Edit %'}
+            {editingSplits ? 'Done' : 'Edit Assets'}
           </button>
         </div>
 
         {Math.abs(metrics.assetSplitSumPercent - 100) > 0.05 && (
-          <div className="mb-3 flex items-center justify-between rounded-2xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
-            <span>Sub-splits currently total {metrics.assetSplitSumPercent}% (should be 100%)</span>
+          <div className="mb-3 flex items-center justify-between gap-2 rounded-2xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+            <span>
+              {metrics.assetSplitSumPercent <= 0
+                ? 'All asset splits are 0% — targets are paused.'
+                : `Splits total ${metrics.assetSplitSumPercent}% (normalized proportionally to 100% of Invest pool).`}
+            </span>
             <button
               type="button"
               onClick={handleAutoBalance}
-              className="pressable inline-flex min-h-[32px] items-center gap-1 rounded-lg bg-amber-700 px-2.5 font-semibold text-white"
+              className="pressable inline-flex min-h-[32px] shrink-0 items-center gap-1 rounded-lg bg-amber-700 px-2.5 font-semibold text-white"
             >
               <RefreshCw className="h-3 w-3" /> Fix to 100%
             </button>
@@ -216,7 +296,7 @@ export const InvestView: React.FC<InvestViewProps> = ({
         )}
 
         <div className="space-y-2.5">
-          {metrics.assetAllocations.map(({ asset, targetAmount, completed }) => (
+          {metrics.assetAllocations.map(({ asset, effectivePercent, targetAmount, completed, actualAmount, entryCount }) => (
             <div
               key={asset.id}
               className={`rounded-2xl border p-3 transition-colors ${
@@ -240,12 +320,17 @@ export const InvestView: React.FC<InvestViewProps> = ({
                     <div className="truncate text-sm font-semibold text-slate-900">
                       {asset.name}
                     </div>
-                    <div className="flex items-center gap-2 text-xs text-slate-500">
+                    <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-500">
                       <span
                         className="inline-block h-2 w-2 rounded-full"
                         style={{ backgroundColor: asset.color }}
                       />
-                      <span>{asset.percent}% of Invest</span>
+                      <span>
+                        {asset.percent}%
+                        {Math.abs(metrics.assetSplitSumPercent - 100) > 0.05 && asset.percent > 0
+                          ? ` (eff. ${effectivePercent}%)`
+                          : ''}
+                      </span>
                       <span>·</span>
                       <span>~{asset.expectedCagr}% p.a.</span>
                     </div>
@@ -253,35 +338,106 @@ export const InvestView: React.FC<InvestViewProps> = ({
                 </button>
                 <div className="text-right">
                   <div className="text-sm font-bold text-slate-950">
-                    <MoneyText amount={targetAmount} privacyBlur={privacy} />
+                    <MoneyText amount={actualAmount > 0 ? actualAmount : targetAmount} privacyBlur={privacy} />
                   </div>
-                  <div className="text-[11px] font-medium text-slate-500">
-                    {completed ? 'Invested' : 'Pending'}
+                  <div className="text-[10px] font-medium text-slate-500">
+                    {entryCount > 0
+                      ? `${entryCount} buy(s) · Target `
+                      : completed
+                        ? 'Marked · Target '
+                        : 'Target '}
+                    <MoneyText amount={targetAmount} privacyBlur={privacy} />
                   </div>
                 </div>
               </div>
 
+              <div className="mt-2 flex items-center justify-between border-t border-slate-100 pt-2">
+                <button
+                  type="button"
+                  onClick={() => onOpenLogInvestment(asset.id, 'investment_pool')}
+                  className="pressable inline-flex min-h-[30px] items-center gap-1 rounded-lg bg-emerald-50 px-2.5 text-[11px] font-semibold text-emerald-800"
+                >
+                  <Plus className="h-3 w-3" /> Log Buy
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onOpenLogInvestment(asset.id, 'external')}
+                  className="pressable inline-flex min-h-[30px] items-center gap-1 rounded-lg bg-blue-50 px-2.5 text-[11px] font-semibold text-blue-800"
+                >
+                  + Extra Cash
+                </button>
+              </div>
+
               {editingSplits && (
-                <div className="mt-2.5 flex items-center gap-3 border-t border-slate-100 pt-2.5">
-                  <input
-                    type="range"
-                    min="0"
-                    max="100"
-                    step="1"
-                    value={asset.percent}
-                    aria-label={`${asset.name} percentage`}
-                    onChange={(e) => handlePercentChange(asset.id, Number(e.target.value))}
-                    className="flex-1 accent-emerald-700"
-                  />
-                  <input
-                    type="number"
-                    min="0"
-                    max="100"
-                    value={asset.percent}
-                    aria-label={`${asset.name} percent value`}
-                    onChange={(e) => handlePercentChange(asset.id, Number(e.target.value))}
-                    className="min-h-[38px] w-16 rounded-xl border border-slate-200 px-2 text-center text-sm font-semibold"
-                  />
+                <div className="mt-2.5 space-y-2 border-t border-slate-100 pt-2.5">
+                  <div className="grid grid-cols-3 gap-2">
+                    <input
+                      type="text"
+                      value={asset.name}
+                      aria-label={`${asset.name} name`}
+                      onChange={(e) =>
+                        handleAssetPatch(asset.id, {
+                          name: e.target.value,
+                          shortName: e.target.value.slice(0, 14) || asset.shortName,
+                        })
+                      }
+                      className="col-span-2 min-h-[36px] rounded-xl border border-slate-200 px-2.5 text-xs font-medium"
+                    />
+                    <input
+                      type="number"
+                      min="0"
+                      max="40"
+                      step="0.5"
+                      value={asset.expectedCagr}
+                      aria-label={`${asset.name} expected CAGR`}
+                      onChange={(e) =>
+                        handleAssetPatch(asset.id, {
+                          expectedCagr: Math.max(0, Math.min(40, Number(e.target.value) || 0)),
+                        })
+                      }
+                      className="min-h-[36px] rounded-xl border border-slate-200 px-2 text-center text-xs font-semibold"
+                    />
+                  </div>
+                  <div className="flex items-center gap-2.5">
+                    <input
+                      type="range"
+                      min="0"
+                      max="100"
+                      step="1"
+                      value={asset.percent}
+                      aria-label={`${asset.name} percentage`}
+                      onChange={(e) => handlePercentChange(asset.id, Number(e.target.value))}
+                      className="flex-1 accent-emerald-700"
+                    />
+                    <input
+                      type="number"
+                      min="0"
+                      max="100"
+                      value={asset.percent}
+                      aria-label={`${asset.name} percent value`}
+                      onChange={(e) => handlePercentChange(asset.id, Number(e.target.value))}
+                      className="min-h-[36px] w-16 rounded-xl border border-slate-200 px-2 text-center text-xs font-semibold"
+                    />
+                    {state.investmentAssets.length > 1 &&
+                      (confirmDeleteAssetId === asset.id ? (
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteAsset(asset.id)}
+                          className="min-h-[36px] rounded-xl bg-rose-600 px-2.5 text-[11px] font-semibold text-white"
+                        >
+                          Confirm
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          aria-label={`Delete asset ${asset.name}`}
+                          onClick={() => setConfirmDeleteAssetId(asset.id)}
+                          className="flex h-9 w-9 items-center justify-center rounded-xl text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      ))}
+                  </div>
                 </div>
               )}
             </div>
@@ -294,7 +450,7 @@ export const InvestView: React.FC<InvestViewProps> = ({
               type="text"
               value={newAssetName}
               onChange={(e) => setNewAssetName(e.target.value)}
-              placeholder="Add asset (e.g. REITs, US Stocks)"
+              placeholder="Add asset (e.g. REITs, US Stocks, ETF)"
               className="min-h-[42px] flex-1 rounded-xl border border-slate-200 px-3 text-sm"
             />
             <button
@@ -306,6 +462,61 @@ export const InvestView: React.FC<InvestViewProps> = ({
           </form>
         )}
       </section>
+
+      {/* Itemized Investment Buys (This Cycle) */}
+      {(state.investmentEntries ?? []).length > 0 && (
+        <section className="frosted-card rounded-3xl p-4">
+          <div className="mb-2.5 flex items-center justify-between">
+            <h2 className="text-sm font-semibold text-slate-950">
+              Investment Activity ({(state.investmentEntries ?? []).length})
+            </h2>
+            <span className="text-xs font-bold text-emerald-800">
+              <MoneyText amount={metrics.totalActualInvestedCycle} privacyBlur={privacy} />
+            </span>
+          </div>
+          <div className="divide-y divide-slate-100">
+            {[...(state.investmentEntries ?? [])]
+              .sort((a, b) => (a.date !== b.date ? b.date.localeCompare(a.date) : b.createdAt.localeCompare(a.createdAt)))
+              .map((entry) => (
+                <div key={entry.id} className="flex items-center justify-between gap-2 py-2.5">
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-sm font-medium text-slate-900">
+                      {entry.assetNameSnapshot}
+                      {entry.note ? ` — ${entry.note}` : ''}
+                    </div>
+                    <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
+                      <span>{formatDateShort(entry.date)}</span>
+                      <span className="rounded-full bg-slate-100 px-2 py-0.5 font-semibold text-slate-700">
+                        {FUNDING_LABELS[entry.fundingSource]}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1">
+                    <span className="text-sm font-semibold text-emerald-800">
+                      <MoneyText amount={entry.amount} privacyBlur={privacy} />
+                    </span>
+                    <button
+                      type="button"
+                      aria-label={`Edit investment ${entry.assetNameSnapshot}`}
+                      onClick={() => onEditInvestment(entry)}
+                      className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-800"
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`Delete investment ${entry.assetNameSnapshot}`}
+                      onClick={() => onDeleteInvestment(entry.id)}
+                      className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+              ))}
+          </div>
+        </section>
+      )}
 
       {/* Compound Growth Projector */}
       <section className="frosted-card rounded-3xl p-4">
@@ -480,23 +691,41 @@ export const InvestView: React.FC<InvestViewProps> = ({
               </div>
             </div>
 
-            <div className="flex items-center justify-between pt-1 text-xs">
-              <label htmlFor="existing-corpus-input" className="text-slate-600">
-                Existing Portfolio (₹)
-              </label>
-              <input
-                id="existing-corpus-input"
-                type="number"
-                inputMode="decimal"
-                min="0"
-                value={state.settings.existingPortfolioBalance}
-                onChange={(e) =>
-                  onUpdateSettings({
-                    existingPortfolioBalance: Math.max(0, Number(e.target.value) || 0),
-                  })
-                }
-                className="min-h-[38px] w-32 rounded-xl border border-slate-200 bg-white px-2.5 text-right text-xs font-semibold"
-              />
+            <div className="grid grid-cols-2 gap-2 pt-1 text-xs">
+              <div>
+                <label htmlFor="existing-corpus-input" className="mb-1 block text-[11px] text-slate-600">
+                  Existing Portfolio (₹)
+                </label>
+                <input
+                  id="existing-corpus-input"
+                  type="number"
+                  inputMode="decimal"
+                  min="0"
+                  value={state.settings.existingPortfolioBalance}
+                  onChange={(e) =>
+                    onUpdateSettings({
+                      existingPortfolioBalance: Math.max(0, Number(e.target.value) || 0),
+                    })
+                  }
+                  className="min-h-[38px] w-full rounded-xl border border-slate-200 bg-white px-2.5 text-right text-xs font-semibold"
+                />
+              </div>
+              <div>
+                <label htmlFor="cumulative-invested-input" className="mb-1 block text-[11px] text-slate-600">
+                  Cumulative Invested (₹)
+                </label>
+                <input
+                  id="cumulative-invested-input"
+                  type="number"
+                  inputMode="decimal"
+                  min="0"
+                  value={state.cumulativeInvestedTotal}
+                  onChange={(e) =>
+                    onUpdateCumulativeInvested(Math.max(0, Number(e.target.value) || 0))
+                  }
+                  className="min-h-[38px] w-full rounded-xl border border-slate-200 bg-white px-2.5 text-right text-xs font-semibold"
+                />
+              </div>
             </div>
           </div>
         </div>

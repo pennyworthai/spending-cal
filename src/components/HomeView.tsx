@@ -13,6 +13,7 @@ import {
   PieChart,
   Plus,
   ShieldCheck,
+  SlidersHorizontal,
   Sparkles,
   TrendingUp,
   Wallet,
@@ -24,6 +25,7 @@ import {
   signedDaysDiff,
 } from '../lib/format';
 import {
+  CycleInfo,
   DashboardMetrics,
   ExpenseBucket,
   ExpenseEntry,
@@ -51,7 +53,8 @@ interface HomeViewProps {
   onDeleteExpense: (expenseId: string) => void;
   onToggleNoSpendDate: (dateStr: string) => void;
   onMarkBridgeRepaid: (bridgeId: string) => void;
-  onUpdateTargetEndDate: (nextDate: string) => void;
+  onUpdateCycleInfo: (patch: Partial<CycleInfo>) => void;
+  onOpenBucketControls: (tab?: 'bank' | 'rule' | 'transfer') => void;
 }
 
 type DayFocus = 'yesterday' | 'today' | 'tomorrow';
@@ -70,7 +73,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
   onDeleteExpense,
   onToggleNoSpendDate,
   onMarkBridgeRepaid,
-  onUpdateTargetEndDate,
+  onUpdateCycleInfo,
+  onOpenBucketControls,
 }) => {
   const [editingDate, setEditingDate] = useState(false);
   const [dayFocus, setDayFocus] = useState<DayFocus>('today');
@@ -158,17 +162,49 @@ export const HomeView: React.FC<HomeViewProps> = ({
         </div>
 
         {editingDate && (
-          <div className="mt-3 flex items-center justify-between gap-2 rounded-2xl bg-slate-50 p-2.5">
-            <label htmlFor="cycle-end-input" className="text-xs font-medium text-slate-600">
-              Cycle / next income date
-            </label>
-            <input
-              id="cycle-end-input"
-              type="date"
-              value={state.cycle.targetEndDate}
-              onChange={(e) => onUpdateTargetEndDate(e.target.value)}
-              className="min-h-[38px] rounded-xl border border-slate-200 bg-white px-2 text-xs text-slate-800"
-            />
+          <div className="mt-3 space-y-2 rounded-2xl bg-slate-50 p-3">
+            <div>
+              <label htmlFor="cycle-label-input" className="mb-0.5 block text-[11px] font-medium text-slate-600">
+                Cycle name
+              </label>
+              <input
+                id="cycle-label-input"
+                type="text"
+                value={state.cycle.label}
+                onChange={(e) => onUpdateCycleInfo({ label: e.target.value })}
+                className="min-h-[38px] w-full rounded-xl border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-900"
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label htmlFor="cycle-start-input" className="mb-0.5 block text-[11px] font-medium text-slate-600">
+                  Start date
+                </label>
+                <input
+                  id="cycle-start-input"
+                  type="date"
+                  value={state.cycle.startDate}
+                  onChange={(e) =>
+                    e.target.value && onUpdateCycleInfo({ startDate: e.target.value })
+                  }
+                  className="min-h-[38px] w-full rounded-xl border border-slate-200 bg-white px-2 text-xs text-slate-800"
+                />
+              </div>
+              <div>
+                <label htmlFor="cycle-end-input" className="mb-0.5 block text-[11px] font-medium text-slate-600">
+                  End / next income
+                </label>
+                <input
+                  id="cycle-end-input"
+                  type="date"
+                  value={state.cycle.targetEndDate}
+                  onChange={(e) =>
+                    e.target.value && onUpdateCycleInfo({ targetEndDate: e.target.value })
+                  }
+                  className="min-h-[38px] w-full rounded-xl border border-slate-200 bg-white px-2 text-xs text-slate-800"
+                />
+              </div>
+            </div>
           </div>
         )}
 
@@ -197,18 +233,38 @@ export const HomeView: React.FC<HomeViewProps> = ({
           </div>
 
           <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-slate-50 px-3 py-2 text-[11px] text-slate-600">
-            <span>
-              Income:{' '}
-              <strong className="text-slate-900">
-                <MoneyText amount={metrics.totalCycleIncome} privacyBlur={privacy} />
-              </strong>
-            </span>
-            <span>
-              Spendable left (Needs + Enjoy):{' '}
-              <strong className="text-slate-950">
-                <MoneyText amount={metrics.bankAvailableTotal} privacyBlur={privacy} />
-              </strong>
-            </span>
+            <div className="space-y-0.5">
+              <div>
+                Income:{' '}
+                <strong className="text-slate-900">
+                  <MoneyText amount={metrics.totalCycleIncome} privacyBlur={privacy} />
+                </strong>
+                {' · '}
+                Spendable left:{' '}
+                <strong className="text-slate-950">
+                  <MoneyText amount={metrics.bankAvailableTotal} privacyBlur={privacy} />
+                </strong>
+              </div>
+              {metrics.bankCashDiff !== null && (
+                <div
+                  className={
+                    Math.abs(metrics.bankCashDiff) < 1
+                      ? 'text-[10px] font-medium text-emerald-700'
+                      : 'text-[10px] font-medium text-amber-800'
+                  }
+                >
+                  Bank diff: {metrics.bankCashDiff >= 0 ? '+' : ''}
+                  <MoneyText amount={metrics.bankCashDiff} privacyBlur={privacy} />
+                </div>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => onOpenBucketControls('bank')}
+              className="pressable inline-flex min-h-[32px] items-center gap-1 rounded-xl bg-white px-2.5 text-[11px] font-semibold text-slate-800 ring-1 ring-slate-200"
+            >
+              <SlidersHorizontal className="h-3 w-3" /> Edit Bank
+            </button>
           </div>
 
           {metrics.upcomingPlannedTotal > 0 &&
@@ -608,7 +664,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
         >
           <div className="flex items-center justify-between">
             <span className="rounded-full bg-blue-50 px-2.5 py-0.5 text-xs font-semibold text-blue-700">
-              50% Needs
+              {metrics.activeRuleRatios.needs}% Needs
             </span>
             <Wallet className="h-4 w-4 text-blue-600" />
           </div>
@@ -698,7 +754,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
         >
           <div className="flex items-center justify-between">
             <span className="rounded-full bg-rose-50 px-2.5 py-0.5 text-xs font-semibold text-rose-700">
-              10% Enjoy
+              {metrics.activeRuleRatios.enjoyment}% Enjoy
             </span>
             <Sparkles className="h-4 w-4 text-rose-600" />
           </div>

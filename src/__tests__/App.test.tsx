@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { AuthGate } from '../components/AuthGate';
+import { ErrorBoundary } from '../components/ErrorBoundary';
 import * as supabaseMod from '../lib/supabase';
 import App from '../App';
 
@@ -172,5 +173,75 @@ describe('RupeeFlow Mobile PWA UI & Auth Gate', () => {
     expect(screen.getByText(/Yearly & Monthly History/i)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /^By Year$/i }));
     expect(screen.getByText(String(new Date().getFullYear()))).toBeInTheDocument();
+  });
+
+  it('logs/edits extra ₹2,000 investment, ensures single Step 0 banner, edits Bank/Rule/Transfer controls, and renders ErrorBoundary fallback', async () => {
+    vi.spyOn(supabaseMod, 'supabase', 'get').mockReturnValue(null);
+
+    render(<App />);
+    fireEvent.click(
+      await screen.findByRole('button', { name: /Continue Offline on This Device Only/i })
+    );
+    fireEvent.click(screen.getByRole('button', { name: /Preview Sample Month/i }));
+
+    // Regression: Allocate tab shows ONLY ONE Step 0 banner even when a bridge is pending
+    fireEvent.click(screen.getByRole('button', { name: /^Allocate$/i }));
+    expect(screen.getAllByText(/Step 0 · Repay Credit Card \/ Bridge First/i)).toHaveLength(1);
+
+    // Log extra ₹2,000 investment buy from Invest tab & edit it to ₹2,500
+    fireEvent.click(screen.getByRole('button', { name: /^Invest$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Log Buy \/ Extra/i }));
+    fireEvent.change(screen.getByLabelText(/Actual Amount Invested/i), {
+      target: { value: '2000' },
+    });
+    fireEvent.change(screen.getByLabelText(/Investment note/i), {
+      target: { value: 'Nifty Bees ETF' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Log ₹2,000/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/Nifty Bees ETF/i)).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /Edit investment/i }));
+    fireEvent.change(screen.getByLabelText(/Actual Amount Invested/i), {
+      target: { value: '2500' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Update ₹2,500/i }));
+
+    await waitFor(() => {
+      expect(screen.getAllByText('₹2,500').length).toBeGreaterThanOrEqual(4);
+    });
+
+    // Open Bank & Manual Allocations sheet from Home and update rule % + actual bank balance
+    fireEvent.click(screen.getByRole('button', { name: /^Home$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Edit Bank/i }));
+    fireEvent.change(screen.getByLabelText(/Actual Bank Account Balance/i), {
+      target: { value: '50000' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /^Save$/i }));
+    expect(screen.getByText(/Actual bank balance saved/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /^Rule %$/i }));
+    fireEvent.change(screen.getByLabelText(/^Needs \(%\)/i), { target: { value: '40' } });
+    fireEvent.change(screen.getByLabelText(/^Investment \(%\)/i), { target: { value: '35' } });
+    fireEvent.click(screen.getByRole('button', { name: /Save Default Split Rule/i }));
+    expect(screen.getByText(/Default split rule saved/i)).toBeInTheDocument();
+  });
+
+  it('catches runtime render crashes cleanly in ErrorBoundary', () => {
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const Bomb = () => {
+      throw new Error('Boom test error');
+    };
+    render(
+      <ErrorBoundary>
+        <Bomb />
+      </ErrorBoundary>
+    );
+    expect(screen.getByText(/Something went wrong/i)).toBeInTheDocument();
+    expect(screen.getByText(/Boom test error/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Reload RupeeFlow/i })).toBeInTheDocument();
+    spy.mockRestore();
   });
 });

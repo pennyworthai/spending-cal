@@ -503,4 +503,133 @@ describe('50/25/15/10 financial engine', () => {
     expect(m2.bankAvailableTotal).toBe(7100);
     expect(m2.dailySafeTotal).toBe(710);
   });
+
+  it('supports custom ruleConfig ratios, per-deposit customSplit overrides, and falls back safely on invalid totals', () => {
+    const state = createDefaultState(new Date('2026-12-01T10:00:00'));
+    state.ruleConfig = { needs: 40, investment: 35, emergency: 15, enjoyment: 10 };
+    state.emergency = {
+      startingBalance: 0,
+      monthlyNeedsBaseline: 10000,
+      targetMonths: 3, // 30,000 target
+    };
+    state.deposits = [
+      {
+        id: 'd_auto',
+        streamId: 'stream_freelance',
+        amount: 10000, // 4000 / 3500 / 1500 / 1000
+        note: '',
+        date: '2026-12-05',
+        createdAt: '2026-12-05T10:00:00Z',
+        checklistDone: { investment: false, emergency: false, needs: false, enjoyment: false },
+      },
+      {
+        id: 'd_custom',
+        streamId: 'stream_retainer',
+        amount: 5000,
+        note: 'Custom override',
+        date: '2026-12-10',
+        createdAt: '2026-12-10T10:00:00Z',
+        checklistDone: { investment: false, emergency: false, needs: false, enjoyment: false },
+        customSplit: { needs: 2000, investment: 2000, emergency: 500, enjoyment: 500 },
+      },
+      {
+        id: 'd_bad_custom',
+        streamId: 'stream_side',
+        amount: 1000,
+        note: 'Bad sum falls back to ruleConfig',
+        date: '2026-12-12',
+        createdAt: '2026-12-12T10:00:00Z',
+        checklistDone: { investment: false, emergency: false, needs: false, enjoyment: false },
+        customSplit: { needs: 999, investment: 999, emergency: 0, enjoyment: 0 },
+      },
+    ];
+
+    const m = computeDashboardMetrics(state, '2026-12-15');
+    expect(m.depositAllocations['d_auto'].needs).toBe(4000);
+    expect(m.depositAllocations['d_auto'].investmentTotal).toBe(3500);
+    expect(m.depositAllocations['d_custom'].isCustomSplit).toBe(true);
+    expect(m.depositAllocations['d_custom'].investmentTotal).toBe(2000);
+    expect(m.depositAllocations['d_bad_custom'].isCustomSplit).toBe(false);
+    expect(m.depositAllocations['d_bad_custom'].needs).toBe(400);
+    expect(m.allocatedNeeds).toBe(6400);
+    expect(m.allocatedInvestmentTotal).toBe(5850);
+    expect(m.allocatedEmergency).toBe(2150);
+    expect(m.allocatedEnjoyment).toBe(1600);
+  });
+
+  it('tracks itemized extra ETF buys (external/needs/emergency/pool), manual bucketAdjustments, bankBalanceAnchor, and 23% / 0% asset split guards', () => {
+    const state = createDefaultState(new Date('2026-12-30T10:00:00'));
+    state.cycle = {
+      id: 'c_dec',
+      label: 'Dec 2026 Cycle',
+      startDate: '2026-12-01',
+      targetEndDate: '2026-12-31',
+    };
+    state.deposits = [
+      {
+        id: 'd1',
+        streamId: 'stream_freelance',
+        amount: 3300, // 1650 Needs, 825 Invest, 495 Emg, 330 Enjoy
+        note: '',
+        date: '2026-12-30',
+        createdAt: '2026-12-30T07:38:00Z',
+        checklistDone: { investment: false, emergency: false, needs: false, enjoyment: false },
+      },
+    ];
+    state.investmentAssets = [
+      { id: 'asset_index', name: 'Index', shortName: 'Index', percent: 0, expectedCagr: 12, color: '#047857' },
+      { id: 'asset_etf', name: 'ETF', shortName: 'ETF', percent: 23, expectedCagr: 12, color: '#2563EB' },
+    ];
+    state.investmentEntries = [
+      {
+        id: 'inv_extra',
+        assetId: 'asset_etf',
+        assetNameSnapshot: 'ETF',
+        amount: 2000,
+        date: '2026-12-30',
+        note: 'Extra ETF buy',
+        fundingSource: 'external',
+        createdAt: '2026-12-30T08:00:00Z',
+      },
+      {
+        id: 'inv_needs',
+        assetId: 'asset_etf',
+        assetNameSnapshot: 'ETF',
+        amount: 250,
+        date: '2026-12-30',
+        note: 'Moved from Needs',
+        fundingSource: 'needs',
+        createdAt: '2026-12-30T08:05:00Z',
+      },
+    ];
+    state.bucketAdjustments = { needs: 0, investment: 500, emergency: 0, enjoyment: -50 };
+    state.bankBalanceAnchor = { amount: 3500, updatedAt: '2026-12-30T09:00:00Z' };
+
+    const m = computeDashboardMetrics(state, '2026-12-30');
+    expect(m.assetSplitSumPercent).toBe(23);
+    const etf = m.assetAllocations.find((a) => a.asset.id === 'asset_etf')!;
+    expect(etf.effectivePercent).toBe(100);
+    expect(etf.targetAmount).toBe(1325); // 825 auto + 500 manual
+    expect(etf.actualAmount).toBe(2250); // 2000 external + 250 needs
+    expect(etf.entryCount).toBe(2);
+    expect(m.extraInvestedOutsidePool).toBe(2000);
+    expect(m.totalActualInvestedCycle).toBe(2250);
+    expect(m.remainingDailyNeeds).toBe(1400); // 1650 - 250 from needs
+    expect(m.remainingEnjoyment).toBe(280); // 330 - 50 manual
+    expect(m.uninvestedPoolRemaining).toBe(1325);
+    expect(m.expectedBankCash).toBe(3005); // 1400 + 280 + 0 bills + 1325 uninvested pool
+    expect(m.bankCashDiff).toBe(495);
+
+    // Close cycle archives investmentEntries and resets bucketAdjustments
+    const closed = closeCurrentCycleAndSweep(state, 'Jan 2027 Cycle', '2026-12-31');
+    expect(closed.investmentEntries).toHaveLength(0);
+    expect(closed.bucketAdjustments).toEqual({ needs: 0, investment: 0, emergency: 0, enjoyment: 0 });
+    expect(closed.closedCycles[0].archivedDetails?.investmentEntries).toHaveLength(2);
+    expect(closed.cumulativeInvestedTotal).toBe(2250 + m.sweepPreview.toInvestment);
+
+    // 0% total guard: no NaN or division by zero
+    state.investmentAssets = state.investmentAssets.map((a) => ({ ...a, percent: 0 }));
+    const mZero = computeDashboardMetrics(state, '2026-12-30');
+    expect(mZero.assetAllocations.every((a) => a.targetAmount === 0 && Number.isFinite(a.effectivePercent))).toBe(true);
+  });
 });

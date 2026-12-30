@@ -4,10 +4,11 @@ import {
   ChevronDown,
   ChevronUp,
   Circle,
+  Layers,
+  Pencil,
   Plus,
   ShieldCheck,
   Trash2,
-  Layers,
 } from 'lucide-react';
 import { formatDateShort, round2 } from '../lib/format';
 import {
@@ -22,21 +23,34 @@ interface AllocateViewProps {
   state: FinanceState;
   metrics: DashboardMetrics;
   onOpenAddIncome: () => void;
+  onEditDeposit: (deposit: IncomeDeposit) => void;
+  onOpenRuleControls: () => void;
   onToggleChecklistStep: (depositId: string, step: keyof PaydayChecklistState) => void;
   onToggleBridgeRepaid: (bridgeId: string) => void;
   onDeleteDeposit: (depositId: string) => void;
   onAddIncomeStream: (name: string) => void;
-  onUpdateEmergencyConfig: (patch: { startingBalance?: number; monthlyNeedsBaseline?: number }) => void;
+  onUpdateIncomeStream: (
+    streamId: string,
+    patch: { name?: string; color?: string; archived?: boolean }
+  ) => void;
+  onUpdateEmergencyConfig: (patch: {
+    startingBalance?: number;
+    monthlyNeedsBaseline?: number;
+    targetMonths?: number;
+  }) => void;
 }
 
 export const AllocateView: React.FC<AllocateViewProps> = ({
   state,
   metrics,
   onOpenAddIncome,
+  onEditDeposit,
+  onOpenRuleControls,
   onToggleChecklistStep,
   onToggleBridgeRepaid,
   onDeleteDeposit,
   onAddIncomeStream,
+  onUpdateIncomeStream,
   onUpdateEmergencyConfig,
 }) => {
   const privacy = state.settings.privacyBlur;
@@ -55,7 +69,10 @@ export const AllocateView: React.FC<AllocateViewProps> = ({
   const [expandAssetBreakdown, setExpandAssetBreakdown] = useState(true);
   const [newStreamName, setNewStreamName] = useState('');
   const [showAddStream, setShowAddStream] = useState(false);
+  const [editingStreamId, setEditingStreamId] = useState<string | null>(null);
+  const [editingStreamName, setEditingStreamName] = useState('');
   const [editingEmergency, setEditingEmergency] = useState(false);
+  const [confirmDeleteDepositId, setConfirmDeleteDepositId] = useState<string | null>(null);
 
   const activeDeposit: IncomeDeposit | undefined =
     sortedDeposits.find((d) => d.id === selectedDepositId) ?? sortedDeposits[0];
@@ -138,10 +155,10 @@ export const AllocateView: React.FC<AllocateViewProps> = ({
         </div>
 
         {editingEmergency && (
-          <div className="mt-3 grid grid-cols-2 gap-2.5 rounded-2xl bg-slate-50 p-3">
+          <div className="mt-3 grid grid-cols-3 gap-2 rounded-2xl bg-slate-50 p-3">
             <div>
               <label htmlFor="emg-baseline-input" className="mb-1 block text-[11px] font-medium text-slate-600">
-                Monthly Needs Baseline (₹)
+                Monthly Needs (₹)
               </label>
               <input
                 id="emg-baseline-input"
@@ -154,12 +171,12 @@ export const AllocateView: React.FC<AllocateViewProps> = ({
                     monthlyNeedsBaseline: Math.max(0, Number(e.target.value) || 0),
                   })
                 }
-                className="min-h-[42px] w-full rounded-xl border border-slate-200 bg-white px-2.5 text-sm font-semibold text-slate-900"
+                className="min-h-[42px] w-full rounded-xl border border-slate-200 bg-white px-2 text-xs font-semibold text-slate-900"
               />
             </div>
             <div>
               <label htmlFor="emg-starting-input" className="mb-1 block text-[11px] font-medium text-slate-600">
-                Existing Shield Balance (₹)
+                Starting Bal (₹)
               </label>
               <input
                 id="emg-starting-input"
@@ -172,7 +189,25 @@ export const AllocateView: React.FC<AllocateViewProps> = ({
                     startingBalance: Math.max(0, Number(e.target.value) || 0),
                   })
                 }
-                className="min-h-[42px] w-full rounded-xl border border-slate-200 bg-white px-2.5 text-sm font-semibold text-slate-900"
+                className="min-h-[42px] w-full rounded-xl border border-slate-200 bg-white px-2 text-xs font-semibold text-slate-900"
+              />
+            </div>
+            <div>
+              <label htmlFor="emg-months-input" className="mb-1 block text-[11px] font-medium text-slate-600">
+                Target Months
+              </label>
+              <input
+                id="emg-months-input"
+                type="number"
+                min="1"
+                max="24"
+                value={state.emergency.targetMonths}
+                onChange={(e) =>
+                  onUpdateEmergencyConfig({
+                    targetMonths: Math.max(1, Math.min(24, Math.round(Number(e.target.value) || 1))),
+                  })
+                }
+                className="min-h-[42px] w-full rounded-xl border border-slate-200 bg-white px-2 text-xs font-semibold text-slate-900"
               />
             </div>
           </div>
@@ -225,19 +260,69 @@ export const AllocateView: React.FC<AllocateViewProps> = ({
         <div className="space-y-2.5">
           {metrics.streamSummaries.map(({ stream, totalAmount, depositCount, sharePercent }) => (
             <div key={stream.id} className="rounded-2xl bg-slate-50 p-3">
-              <div className="flex items-center justify-between text-sm">
-                <div className="flex items-center gap-2">
-                  <span
-                    className="h-2.5 w-2.5 rounded-full"
-                    style={{ backgroundColor: stream.color }}
+              {editingStreamId === stream.id ? (
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (editingStreamName.trim()) {
+                      onUpdateIncomeStream(stream.id, { name: editingStreamName.trim() });
+                    }
+                    setEditingStreamId(null);
+                  }}
+                  className="flex items-center gap-2"
+                >
+                  <input
+                    type="text"
+                    value={editingStreamName}
+                    onChange={(e) => setEditingStreamName(e.target.value)}
+                    aria-label="Stream name"
+                    className="min-h-[36px] flex-1 rounded-xl border border-slate-200 bg-white px-2.5 text-xs font-medium"
                   />
-                  <span className="font-medium text-slate-900">{stream.name}</span>
-                  <span className="text-[11px] text-slate-500">({depositCount})</span>
+                  <button
+                    type="submit"
+                    className="min-h-[36px] rounded-xl bg-slate-900 px-3 text-[11px] font-semibold text-white"
+                  >
+                    Save
+                  </button>
+                  {metrics.streamSummaries.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onUpdateIncomeStream(stream.id, { archived: true });
+                        setEditingStreamId(null);
+                      }}
+                      className="min-h-[36px] rounded-xl bg-rose-50 px-2.5 text-[11px] font-semibold text-rose-700"
+                    >
+                      Archive
+                    </button>
+                  )}
+                </form>
+              ) : (
+                <div className="flex items-center justify-between text-sm">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <span
+                      className="h-2.5 w-2.5 shrink-0 rounded-full"
+                      style={{ backgroundColor: stream.color }}
+                    />
+                    <span className="truncate font-medium text-slate-900">{stream.name}</span>
+                    <span className="text-[11px] text-slate-500">({depositCount})</span>
+                    <button
+                      type="button"
+                      aria-label={`Edit stream ${stream.name}`}
+                      onClick={() => {
+                        setEditingStreamId(stream.id);
+                        setEditingStreamName(stream.name);
+                      }}
+                      className="flex h-6 w-6 items-center justify-center rounded-md text-slate-400 hover:bg-white hover:text-slate-700"
+                    >
+                      <Pencil className="h-3 w-3" />
+                    </button>
+                  </div>
+                  <div className="font-semibold text-slate-950">
+                    <MoneyText amount={totalAmount} privacyBlur={privacy} />
+                  </div>
                 </div>
-                <div className="font-semibold text-slate-950">
-                  <MoneyText amount={totalAmount} privacyBlur={privacy} />
-                </div>
-              </div>
+              )}
               <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-slate-200/80">
                 <div
                   className="h-full rounded-full transition-all duration-300"
@@ -251,13 +336,20 @@ export const AllocateView: React.FC<AllocateViewProps> = ({
 
       {/* Interactive 4-Step Payday Allocation Stepper */}
       <section className="frosted-card rounded-3xl p-4">
-        <div className="mb-3 flex items-center justify-between">
+        <div className="mb-3 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <Layers className="h-4 w-4 text-slate-700" />
             <h2 className="text-sm font-semibold text-slate-950">
               4-Step Payday Allocation Checklist
             </h2>
           </div>
+          <button
+            type="button"
+            onClick={onOpenRuleControls}
+            className="pressable rounded-xl bg-slate-100 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700"
+          >
+            Rule %
+          </button>
         </div>
 
         {sortedDeposits.length === 0 ? (
@@ -312,18 +404,56 @@ export const AllocateView: React.FC<AllocateViewProps> = ({
 
             {activeDeposit && activeAlloc && (
               <div className="space-y-2.5">
-                <div className="flex items-center justify-between px-1 text-xs text-slate-500">
-                  <span>
-                    {activeDeposit.note || streamMap.get(activeDeposit.streamId)?.name || 'Deposit'} ·{' '}
-                    {formatDateShort(activeDeposit.date)}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => onDeleteDeposit(activeDeposit.id)}
-                    className="inline-flex items-center gap-1 text-rose-600 hover:underline"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" /> Remove
-                  </button>
+                <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-xs text-slate-500">
+                  <div className="flex items-center gap-1.5">
+                    <span>
+                      {activeDeposit.note || streamMap.get(activeDeposit.streamId)?.name || 'Deposit'} ·{' '}
+                      {formatDateShort(activeDeposit.date)}
+                    </span>
+                    {activeAlloc.isCustomSplit && (
+                      <span className="rounded-full bg-blue-50 px-2 py-0.5 text-[10px] font-semibold text-blue-700">
+                        Custom Split
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => onEditDeposit(activeDeposit)}
+                      className="inline-flex items-center gap-1 font-semibold text-slate-700 hover:underline"
+                    >
+                      <Pencil className="h-3.5 w-3.5" /> Edit
+                    </button>
+                    {confirmDeleteDepositId === activeDeposit.id ? (
+                      <span className="inline-flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onDeleteDeposit(activeDeposit.id);
+                            setConfirmDeleteDepositId(null);
+                          }}
+                          className="font-semibold text-rose-700 underline"
+                        >
+                          Confirm
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteDepositId(null)}
+                          className="text-slate-500"
+                        >
+                          Cancel
+                        </button>
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteDepositId(activeDeposit.id)}
+                        className="inline-flex items-center gap-1 text-rose-600 hover:underline"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" /> Remove
+                      </button>
+                    )}
+                  </div>
                 </div>
 
                 {/* Step 0: Repay Credit Card / Borrowed Bridges First */}
@@ -347,37 +477,6 @@ export const AllocateView: React.FC<AllocateViewProps> = ({
                               Due {formatDateShort(bridge.dueDate)}
                             </div>
                           </div>
-                          <button
-                            type="button"
-                            onClick={() => onToggleBridgeRepaid(bridge.id)}
-                            className="pressable shrink-0 rounded-lg bg-emerald-700 px-2.5 py-1 text-[11px] font-semibold text-white"
-                          >
-                            Mark Repaid
-                          </button>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                {/* Step 0: Repay Pending Credit Card / Emergency Bridges First */}
-                {metrics.pendingBridges.length > 0 && (
-                  <div className="rounded-2xl border border-amber-300 bg-amber-50 p-3">
-                    <div className="flex items-center justify-between text-xs font-semibold text-amber-950">
-                      <span>Step 0 · Repay Credit Card / Bridge First</span>
-                      <span>
-                        <MoneyText amount={metrics.pendingBridgeTotal} privacyBlur={privacy} />
-                      </span>
-                    </div>
-                    <div className="mt-2 space-y-1.5">
-                      {metrics.pendingBridges.map((bridge) => (
-                        <div
-                          key={bridge.id}
-                          className="flex items-center justify-between rounded-xl bg-white/90 px-2.5 py-1.5 text-xs"
-                        >
-                          <span className="truncate pr-2 text-slate-800">
-                            {bridge.label} (Due {formatDateShort(bridge.dueDate)})
-                          </span>
                           <button
                             type="button"
                             onClick={() => onToggleBridgeRepaid(bridge.id)}
@@ -496,7 +595,7 @@ export const AllocateView: React.FC<AllocateViewProps> = ({
                     )}
                     <div>
                       <div className="text-sm font-semibold text-blue-950">
-                        Step 3 · Keep for Needs (50%)
+                        Step 3 · Keep for Needs ({metrics.ruleConfig.needs}%)
                       </div>
                       <div className="text-xs text-blue-800">
                         Covers fixed bills, groceries, transit & essentials
@@ -522,7 +621,7 @@ export const AllocateView: React.FC<AllocateViewProps> = ({
                     )}
                     <div>
                       <div className="text-sm font-semibold text-rose-950">
-                        Step 4 · Unlock Enjoyment (10%)
+                        Step 4 · Unlock Enjoyment ({metrics.ruleConfig.enjoyment}%)
                       </div>
                       <div className="text-xs text-rose-800">
                         Guilt-free dining out, coffee, outings & treats

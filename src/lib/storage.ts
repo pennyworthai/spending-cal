@@ -82,11 +82,15 @@ export function createDefaultState(today: Date = new Date()): FinanceState {
       },
     ],
     investmentTransfers: {},
+    investmentEntries: [],
     emergency: {
       startingBalance: 0,
       monthlyNeedsBaseline: 25000,
       targetMonths: 3,
     },
+    ruleConfig: { needs: 50, investment: 25, emergency: 15, enjoyment: 10 },
+    bucketAdjustments: { needs: 0, investment: 0, emergency: 0, enjoyment: 0 },
+    bankBalanceAnchor: null,
     cumulativeInvestedTotal: 0,
     closedCycles: [],
     settings: {
@@ -259,6 +263,12 @@ export function loadState(scopeId = 'local'): FinanceState {
         Array.isArray(parsed.investmentAssets) && parsed.investmentAssets.length
           ? parsed.investmentAssets
           : fallback.investmentAssets,
+      investmentEntries: Array.isArray(parsed.investmentEntries) ? parsed.investmentEntries : [],
+      ruleConfig: parsed.ruleConfig ?? fallback.ruleConfig,
+      bucketAdjustments: parsed.bucketAdjustments
+        ? { ...fallback.bucketAdjustments!, ...parsed.bucketAdjustments }
+        : fallback.bucketAdjustments,
+      bankBalanceAnchor: parsed.bankBalanceAnchor ?? null,
       deposits: Array.isArray(parsed.deposits) ? parsed.deposits : [],
       fixedBills: Array.isArray(parsed.fixedBills) ? parsed.fixedBills : [],
       expenses: Array.isArray(parsed.expenses) ? parsed.expenses : [],

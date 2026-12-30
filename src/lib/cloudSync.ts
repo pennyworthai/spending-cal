@@ -2,7 +2,10 @@ import { SupabaseClient } from '@supabase/supabase-js';
 import { ensureUuid } from './format';
 import { createDefaultState } from './storage';
 import {
+  AllocationRuleConfig,
+  BankBalanceAnchor,
   BridgeSource,
+  BucketAmounts,
   ClosedCycleRecord,
   CreditBridge,
   EntryStatus,
@@ -12,6 +15,8 @@ import {
   FinanceState,
   FundingSource,
   IncomeDeposit,
+  InvestmentEntry,
+  InvestmentFundingSource,
 } from '../types/finance';
 
 interface ProfileRow {
@@ -31,6 +36,9 @@ interface ProfileRow {
   fixed_bills: FinanceState['fixedBills'];
   no_spend_dates?: string[];
   daily_checkins?: FinanceState['dailyCheckins'];
+  rule_config?: AllocationRuleConfig;
+  bucket_adjustments?: BucketAmounts;
+  bank_balance_anchor?: BankBalanceAnchor | null;
 }
 
 interface DepositRow {
@@ -42,6 +50,7 @@ interface DepositRow {
   note: string;
   deposit_date: string;
   checklist_done: IncomeDeposit['checklistDone'];
+  custom_split?: BucketAmounts | null;
   created_at: string;
 }
 
@@ -57,6 +66,19 @@ interface ExpenseRow {
   entry_status?: EntryStatus;
   funding_source?: FundingSource;
   credit_due_date?: string | null;
+  created_at: string;
+}
+
+interface InvestmentEntryRow {
+  id: string;
+  user_id: string;
+  cycle_id: string;
+  asset_id: string;
+  asset_name_snapshot: string;
+  amount: number;
+  entry_date: string;
+  note: string;
+  funding_source: InvestmentFundingSource;
   created_at: string;
 }
 
@@ -94,6 +116,7 @@ export function normalizeStateUuids(state: FinanceState): FinanceState {
     ...state,
     deposits: state.deposits.map((d) => ({ ...d, id: ensureUuid(d.id) })),
     expenses: state.expenses.map((e) => ({ ...e, id: ensureUuid(e.id) })),
+    investmentEntries: (state.investmentEntries ?? []).map((i) => ({ ...i, id: ensureUuid(i.id) })),
     bridges: (state.bridges ?? []).map((b) => ({
       ...b,
       id: ensureUuid(b.id),
@@ -105,6 +128,10 @@ export function normalizeStateUuids(state: FinanceState): FinanceState {
         ? {
             deposits: c.archivedDetails.deposits.map((d) => ({ ...d, id: ensureUuid(d.id) })),
             expenses: c.archivedDetails.expenses.map((e) => ({ ...e, id: ensureUuid(e.id) })),
+            investmentEntries: (c.archivedDetails.investmentEntries ?? []).map((i) => ({
+              ...i,
+              id: ensureUuid(i.id),
+            })),
           }
         : undefined,
     })),
@@ -115,41 +142,49 @@ export async function fetchCloudFinanceState(
   client: SupabaseClient,
   userId: string
 ): Promise<FinanceState | null> {
-  const [profileRes, depositsRes, expensesRes, bridgesRes, closedRes] = await Promise.all([
-    client
-      .from('rupeeflow_profiles')
-      .select('*')
-      .eq('user_id', userId)
-      .maybeSingle<ProfileRow>(),
-    client
-      .from('rupeeflow_deposits')
-      .select('*')
-      .eq('user_id', userId)
-      .order('deposit_date', { ascending: false })
-      .returns<DepositRow[]>(),
-    client
-      .from('rupeeflow_expenses')
-      .select('*')
-      .eq('user_id', userId)
-      .order('expense_date', { ascending: false })
-      .returns<ExpenseRow[]>(),
-    client
-      .from('rupeeflow_bridges')
-      .select('*')
-      .eq('user_id', userId)
-      .order('due_date', { ascending: true })
-      .returns<BridgeRow[]>(),
-    client
-      .from('rupeeflow_closed_cycles')
-      .select('*')
-      .eq('user_id', userId)
-      .order('closed_at', { ascending: false })
-      .returns<ClosedCycleRow[]>(),
-  ]);
+  const [profileRes, depositsRes, expensesRes, invEntriesRes, bridgesRes, closedRes] =
+    await Promise.all([
+      client
+        .from('rupeeflow_profiles')
+        .select('*')
+        .eq('user_id', userId)
+        .maybeSingle<ProfileRow>(),
+      client
+        .from('rupeeflow_deposits')
+        .select('*')
+        .eq('user_id', userId)
+        .order('deposit_date', { ascending: false })
+        .returns<DepositRow[]>(),
+      client
+        .from('rupeeflow_expenses')
+        .select('*')
+        .eq('user_id', userId)
+        .order('expense_date', { ascending: false })
+        .returns<ExpenseRow[]>(),
+      client
+        .from('rupeeflow_investment_entries')
+        .select('*')
+        .eq('user_id', userId)
+        .order('entry_date', { ascending: false })
+        .returns<InvestmentEntryRow[]>(),
+      client
+        .from('rupeeflow_bridges')
+        .select('*')
+        .eq('user_id', userId)
+        .order('due_date', { ascending: true })
+        .returns<BridgeRow[]>(),
+      client
+        .from('rupeeflow_closed_cycles')
+        .select('*')
+        .eq('user_id', userId)
+        .order('closed_at', { ascending: false })
+        .returns<ClosedCycleRow[]>(),
+    ]);
 
   if (profileRes.error) throw profileRes.error;
   if (depositsRes.error) throw depositsRes.error;
   if (expensesRes.error) throw expensesRes.error;
+  if (invEntriesRes.error) throw invEntriesRes.error;
   if (bridgesRes.error) throw bridgesRes.error;
   if (closedRes.error) throw closedRes.error;
 
@@ -172,6 +207,7 @@ export async function fetchCloudFinanceState(
       needs: false,
       enjoyment: false,
     },
+    customSplit: row.custom_split ?? undefined,
   });
 
   const mapExpense = (row: ExpenseRow): ExpenseEntry => ({
@@ -184,6 +220,18 @@ export async function fetchCloudFinanceState(
     entryStatus: row.entry_status ?? 'spent',
     fundingSource: row.funding_source ?? 'bank',
     creditDueDate: row.credit_due_date ?? undefined,
+    createdAt: row.created_at,
+  });
+
+  const mapInvestmentEntry = (row: InvestmentEntryRow): InvestmentEntry => ({
+    id: row.id,
+    assetId: row.asset_id,
+    assetNameSnapshot: row.asset_name_snapshot,
+    amount: Number(row.amount),
+    date: row.entry_date,
+    note: row.note ?? '',
+    fundingSource: row.funding_source ?? 'investment_pool',
+    cycleId: row.cycle_id,
     createdAt: row.created_at,
   });
 
@@ -202,6 +250,7 @@ export async function fetchCloudFinanceState(
 
   const allDeposits = depositsRes.data ?? [];
   const allExpenses = expensesRes.data ?? [];
+  const allInvEntries = invEntriesRes.data ?? [];
 
   const activeDeposits = allDeposits
     .filter((d) => d.cycle_id === activeCycleId)
@@ -209,6 +258,9 @@ export async function fetchCloudFinanceState(
   const activeExpenses = allExpenses
     .filter((e) => e.cycle_id === activeCycleId)
     .map(mapExpense);
+  const activeInvEntries = allInvEntries
+    .filter((i) => i.cycle_id === activeCycleId)
+    .map(mapInvestmentEntry);
 
   const closedCycles: ClosedCycleRecord[] = (closedRes.data ?? []).map((row) => ({
     id: row.id,
@@ -225,6 +277,9 @@ export async function fetchCloudFinanceState(
     archivedDetails: {
       deposits: allDeposits.filter((d) => d.cycle_id === row.id).map(mapDeposit),
       expenses: allExpenses.filter((e) => e.cycle_id === row.id).map(mapExpense),
+      investmentEntries: allInvEntries
+        .filter((i) => i.cycle_id === row.id)
+        .map(mapInvestmentEntry),
     },
   }));
 
@@ -245,12 +300,16 @@ export async function fetchCloudFinanceState(
       Array.isArray(profile.investment_assets) && profile.investment_assets.length
         ? profile.investment_assets
         : fallback.investmentAssets,
+    investmentEntries: activeInvEntries,
     investmentTransfers: profile.investment_transfers ?? {},
     emergency: {
       startingBalance: Number(profile.emergency_starting_balance ?? 0),
       monthlyNeedsBaseline: Number(profile.monthly_needs_baseline ?? 25000),
       targetMonths: Number(profile.target_months ?? 3),
     },
+    ruleConfig: profile.rule_config ?? fallback.ruleConfig,
+    bucketAdjustments: profile.bucket_adjustments ?? fallback.bucketAdjustments,
+    bankBalanceAnchor: profile.bank_balance_anchor ?? null,
     cumulativeInvestedTotal: Number(profile.cumulative_invested_total ?? 0),
     closedCycles,
     settings: {
@@ -286,6 +345,14 @@ export async function syncFinanceStateToCloud(
     fixed_bills: state.fixedBills,
     no_spend_dates: state.noSpendDates ?? [],
     daily_checkins: state.dailyCheckins ?? {},
+    rule_config: state.ruleConfig ?? { needs: 50, investment: 25, emergency: 15, enjoyment: 10 },
+    bucket_adjustments: state.bucketAdjustments ?? {
+      needs: 0,
+      investment: 0,
+      emergency: 0,
+      enjoyment: 0,
+    },
+    bank_balance_anchor: state.bankBalanceAnchor ?? null,
   };
 
   const { error: profileError } = await client
@@ -293,7 +360,7 @@ export async function syncFinanceStateToCloud(
     .upsert(profilePayload, { onConflict: 'user_id' });
   if (profileError) throw profileError;
 
-  const depositRows: Array<Omit<DepositRow, 'user_id'> & { user_id: string }> = [
+  const depositRows: DepositRow[] = [
     ...state.deposits.map((d) => ({
       id: d.id,
       user_id: userId,
@@ -303,6 +370,7 @@ export async function syncFinanceStateToCloud(
       note: d.note,
       deposit_date: d.date,
       checklist_done: d.checklistDone,
+      custom_split: d.customSplit ?? null,
       created_at: d.createdAt,
     })),
     ...state.closedCycles.flatMap((cycle) =>
@@ -315,12 +383,13 @@ export async function syncFinanceStateToCloud(
         note: d.note,
         deposit_date: d.date,
         checklist_done: d.checklistDone,
+        custom_split: d.customSplit ?? null,
         created_at: d.createdAt,
       }))
     ),
   ];
 
-  const expenseRows: Array<Omit<ExpenseRow, 'user_id'> & { user_id: string }> = [
+  const expenseRows: ExpenseRow[] = [
     ...state.expenses.map((e) => ({
       id: e.id,
       user_id: userId,
@@ -353,6 +422,35 @@ export async function syncFinanceStateToCloud(
     ),
   ];
 
+  const invEntryRows: InvestmentEntryRow[] = [
+    ...(state.investmentEntries ?? []).map((i) => ({
+      id: i.id,
+      user_id: userId,
+      cycle_id: state.cycle.id,
+      asset_id: i.assetId,
+      asset_name_snapshot: i.assetNameSnapshot,
+      amount: i.amount,
+      entry_date: i.date,
+      note: i.note,
+      funding_source: i.fundingSource,
+      created_at: i.createdAt,
+    })),
+    ...state.closedCycles.flatMap((cycle) =>
+      (cycle.archivedDetails?.investmentEntries ?? []).map((i) => ({
+        id: i.id,
+        user_id: userId,
+        cycle_id: cycle.id,
+        asset_id: i.assetId,
+        asset_name_snapshot: i.assetNameSnapshot,
+        amount: i.amount,
+        entry_date: i.date,
+        note: i.note,
+        funding_source: i.fundingSource,
+        created_at: i.createdAt,
+      }))
+    ),
+  ];
+
   if (depositRows.length > 0) {
     const { error } = await client
       .from('rupeeflow_deposits')
@@ -364,6 +462,13 @@ export async function syncFinanceStateToCloud(
     const { error } = await client
       .from('rupeeflow_expenses')
       .upsert(expenseRows, { onConflict: 'id' });
+    if (error) throw error;
+  }
+
+  if (invEntryRows.length > 0) {
+    const { error } = await client
+      .from('rupeeflow_investment_entries')
+      .upsert(invEntryRows, { onConflict: 'id' });
     if (error) throw error;
   }
 
@@ -408,61 +513,82 @@ export async function syncFinanceStateToCloud(
     if (error) throw error;
   }
 
-  // Reconcile deletions inside active cycle + bridges
-  const [existingDepIdsRes, existingExpIdsRes, existingBridgeIdsRes] = await Promise.all([
-    client
-      .from('rupeeflow_deposits')
-      .select('id')
-      .eq('user_id', userId)
-      .eq('cycle_id', state.cycle.id),
-    client
-      .from('rupeeflow_expenses')
-      .select('id')
-      .eq('user_id', userId)
-      .eq('cycle_id', state.cycle.id),
-    client.from('rupeeflow_bridges').select('id').eq('user_id', userId),
-  ]);
-
-  if (!existingDepIdsRes.error && existingDepIdsRes.data) {
-    const keepDeps = new Set(state.deposits.map((d) => d.id));
-    const deleteDeps = existingDepIdsRes.data
-      .map((r) => r.id as string)
-      .filter((id) => !keepDeps.has(id));
-    if (deleteDeps.length > 0) {
-      await client
+  // Reconcile deletions inside active cycle + bridges + investment entries (strict error checks!)
+  const [existingDepIdsRes, existingExpIdsRes, existingInvIdsRes, existingBridgeIdsRes] =
+    await Promise.all([
+      client
         .from('rupeeflow_deposits')
-        .delete()
+        .select('id')
         .eq('user_id', userId)
-        .in('id', deleteDeps);
-    }
-  }
-
-  if (!existingExpIdsRes.error && existingExpIdsRes.data) {
-    const keepExps = new Set(state.expenses.map((e) => e.id));
-    const deleteExps = existingExpIdsRes.data
-      .map((r) => r.id as string)
-      .filter((id) => !keepExps.has(id));
-    if (deleteExps.length > 0) {
-      await client
+        .eq('cycle_id', state.cycle.id),
+      client
         .from('rupeeflow_expenses')
-        .delete()
+        .select('id')
         .eq('user_id', userId)
-        .in('id', deleteExps);
-    }
+        .eq('cycle_id', state.cycle.id),
+      client
+        .from('rupeeflow_investment_entries')
+        .select('id')
+        .eq('user_id', userId)
+        .eq('cycle_id', state.cycle.id),
+      client.from('rupeeflow_bridges').select('id').eq('user_id', userId),
+    ]);
+
+  if (existingDepIdsRes.error) throw existingDepIdsRes.error;
+  if (existingExpIdsRes.error) throw existingExpIdsRes.error;
+  if (existingInvIdsRes.error) throw existingInvIdsRes.error;
+  if (existingBridgeIdsRes.error) throw existingBridgeIdsRes.error;
+
+  const keepDeps = new Set(state.deposits.map((d) => d.id));
+  const deleteDeps = (existingDepIdsRes.data ?? [])
+    .map((r) => r.id as string)
+    .filter((id) => !keepDeps.has(id));
+  if (deleteDeps.length > 0) {
+    const { error } = await client
+      .from('rupeeflow_deposits')
+      .delete()
+      .eq('user_id', userId)
+      .in('id', deleteDeps);
+    if (error) throw error;
   }
 
-  if (!existingBridgeIdsRes.error && existingBridgeIdsRes.data) {
-    const keepBridges = new Set((state.bridges ?? []).map((b) => b.id));
-    const deleteBridges = existingBridgeIdsRes.data
-      .map((r) => r.id as string)
-      .filter((id) => !keepBridges.has(id));
-    if (deleteBridges.length > 0) {
-      await client
-        .from('rupeeflow_bridges')
-        .delete()
-        .eq('user_id', userId)
-        .in('id', deleteBridges);
-    }
+  const keepExps = new Set(state.expenses.map((e) => e.id));
+  const deleteExps = (existingExpIdsRes.data ?? [])
+    .map((r) => r.id as string)
+    .filter((id) => !keepExps.has(id));
+  if (deleteExps.length > 0) {
+    const { error } = await client
+      .from('rupeeflow_expenses')
+      .delete()
+      .eq('user_id', userId)
+      .in('id', deleteExps);
+    if (error) throw error;
+  }
+
+  const keepInvs = new Set((state.investmentEntries ?? []).map((i) => i.id));
+  const deleteInvs = (existingInvIdsRes.data ?? [])
+    .map((r) => r.id as string)
+    .filter((id) => !keepInvs.has(id));
+  if (deleteInvs.length > 0) {
+    const { error } = await client
+      .from('rupeeflow_investment_entries')
+      .delete()
+      .eq('user_id', userId)
+      .in('id', deleteInvs);
+    if (error) throw error;
+  }
+
+  const keepBridges = new Set((state.bridges ?? []).map((b) => b.id));
+  const deleteBridges = (existingBridgeIdsRes.data ?? [])
+    .map((r) => r.id as string)
+    .filter((id) => !keepBridges.has(id));
+  if (deleteBridges.length > 0) {
+    const { error } = await client
+      .from('rupeeflow_bridges')
+      .delete()
+      .eq('user_id', userId)
+      .in('id', deleteBridges);
+    if (error) throw error;
   }
 }
 
@@ -470,11 +596,15 @@ export async function clearAllCloudData(
   client: SupabaseClient,
   userId: string
 ): Promise<void> {
-  await Promise.all([
+  const results = await Promise.all([
     client.from('rupeeflow_deposits').delete().eq('user_id', userId),
     client.from('rupeeflow_expenses').delete().eq('user_id', userId),
+    client.from('rupeeflow_investment_entries').delete().eq('user_id', userId),
     client.from('rupeeflow_bridges').delete().eq('user_id', userId),
     client.from('rupeeflow_closed_cycles').delete().eq('user_id', userId),
     client.from('rupeeflow_profiles').delete().eq('user_id', userId),
   ]);
+  for (const res of results) {
+    if (res.error) throw res.error;
+  }
 }

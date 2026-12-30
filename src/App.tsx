@@ -4,11 +4,12 @@ import { Cloud, CloudOff, Download, Eye, EyeOff, RefreshCw, WifiOff } from 'luci
 import { AllocateView } from './components/AllocateView';
 import { AuthGate, PinLockScreen } from './components/AuthGate';
 import { BottomNav, NavTab } from './components/BottomNav';
+import { BucketControlSheet } from './components/BucketControlSheet';
 import { HomeView } from './components/HomeView';
 import { InvestView } from './components/InvestView';
 import { LedgerView } from './components/LedgerView';
 import { NightlyCheckinSheet } from './components/NightlyCheckinSheet';
-import { QuickAddSheet } from './components/QuickAddSheet';
+import { QuickAddMode, QuickAddSheet } from './components/QuickAddSheet';
 import { closeCurrentCycleAndSweep, computeDashboardMetrics } from './lib/calculator';
 import {
   clearAllCloudData,
@@ -32,14 +33,22 @@ import {
 } from './lib/storage';
 import { refreshSupabaseClient, supabase as initialSupabase } from './lib/supabase';
 import {
+  AllocationRuleConfig,
+  BankBalanceAnchor,
   BridgeSource,
+  BucketAmounts,
+  BucketKey,
+  CycleInfo,
   EntryStatus,
   ExpenseBucket,
   ExpenseCategoryId,
   ExpenseEntry,
   FinanceState,
   FundingSource,
+  IncomeDeposit,
   InvestmentAsset,
+  InvestmentEntry,
+  InvestmentFundingSource,
   PaydayChecklistState,
 } from './types/finance';
 
@@ -59,6 +68,7 @@ export function App() {
   const [syncStatus, setSyncStatus] = useState<
     'local' | 'synced' | 'syncing' | 'offline' | 'error'
   >(() => (initialSupabase ? 'syncing' : 'local'));
+  const [lastSyncError, setLastSyncError] = useState<string | null>(null);
 
   const [pinEnabled, setPinEnabled] = useState(() => hasPinConfigured(storageScope));
   const [pinUnlocked, setPinUnlocked] = useState(() => !hasPinConfigured(storageScope));
@@ -66,16 +76,27 @@ export function App() {
   const [activeTab, setActiveTab] = useState<NavTab>('home');
   const [todayStr, setTodayStr] = useState(() => toLocalDateISO());
   const [quickAddOpen, setQuickAddOpen] = useState(false);
-  const [quickAddMode, setQuickAddMode] = useState<'expense' | 'income'>('expense');
+  const [quickAddMode, setQuickAddMode] = useState<QuickAddMode>('expense');
   const [quickAddDate, setQuickAddDate] = useState<string | undefined>(undefined);
   const [quickAddFunding, setQuickAddFunding] = useState<FundingSource>('bank');
+  const [quickAddAssetId, setQuickAddAssetId] = useState<string | undefined>(undefined);
+  const [quickAddInvFunding, setQuickAddInvFunding] =
+    useState<InvestmentFundingSource>('investment_pool');
   const [editingExpense, setEditingExpense] = useState<ExpenseEntry | null>(null);
+  const [editingDeposit, setEditingDeposit] = useState<IncomeDeposit | null>(null);
+  const [editingInvestment, setEditingInvestment] = useState<InvestmentEntry | null>(null);
+  const [bucketSheetOpen, setBucketSheetOpen] = useState(false);
+  const [bucketSheetTab, setBucketSheetTab] = useState<'bank' | 'rule' | 'transfer'>('bank');
   const [nightlyOpen, setNightlyOpen] = useState(false);
   const [isOffline, setIsOffline] = useState(() => !navigator.onLine);
   const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
 
   const cloudHydratedRef = useRef(false);
   const pendingCloudSyncRef = useRef(false);
+  const syncInFlightRef = useRef(false);
+  const queuedStateRef = useRef<FinanceState | null>(null);
+  const latestStateRef = useRef(state);
+  latestStateRef.current = state;
 
   useEffect(() => {
     if (!sbClient) {
@@ -128,17 +149,33 @@ export function App() {
       if (!sbClient || !session?.user) return;
       if (!navigator.onLine) {
         pendingCloudSyncRef.current = true;
+        queuedStateRef.current = targetState;
         setSyncStatus('offline');
         return;
       }
+      if (syncInFlightRef.current) {
+        queuedStateRef.current = targetState;
+        return;
+      }
+      syncInFlightRef.current = true;
+      queuedStateRef.current = null;
       setSyncStatus('syncing');
       try {
         await syncFinanceStateToCloud(sbClient, session.user.id, targetState);
         pendingCloudSyncRef.current = false;
+        setLastSyncError(null);
         setSyncStatus('synced');
-      } catch {
+      } catch (err) {
         pendingCloudSyncRef.current = true;
+        setLastSyncError(err instanceof Error ? err.message : 'Cloud sync failed.');
         setSyncStatus('error');
+      } finally {
+        syncInFlightRef.current = false;
+        if (queuedStateRef.current && navigator.onLine) {
+          const next = queuedStateRef.current;
+          queuedStateRef.current = null;
+          void performCloudSync(next);
+        }
       }
     },
     [sbClient, session?.user]
@@ -174,9 +211,10 @@ export function App() {
           saveState(normalized, userId);
           setSyncStatus('synced');
         }
-      } catch {
+      } catch (err) {
         if (!active) return;
         cloudHydratedRef.current = true;
+        setLastSyncError(err instanceof Error ? err.message : 'Could not load cloud data.');
         setSyncStatus(navigator.onLine ? 'error' : 'offline');
       }
     })();
@@ -242,35 +280,85 @@ export function App() {
     const timer = window.setTimeout(syncToday, delayMs);
 
     const onVisibility = () => {
-      if (document.visibilityState === 'visible') syncToday();
+      if (document.visibilityState === 'visible') {
+        syncToday();
+      } else if (
+        document.visibilityState === 'hidden' &&
+        pendingCloudSyncRef.current &&
+        sbClient &&
+        session?.user &&
+        navigator.onLine
+      ) {
+        void performCloudSync(latestStateRef.current);
+      }
     };
     document.addEventListener('visibilitychange', onVisibility);
     return () => {
       window.clearTimeout(timer);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [todayStr]);
+  }, [todayStr, sbClient, session?.user, performCloudSync]);
 
   const metrics = useMemo(() => computeDashboardMetrics(state, todayStr), [state, todayStr]);
 
+  const clearEditingTargets = () => {
+    setEditingExpense(null);
+    setEditingDeposit(null);
+    setEditingInvestment(null);
+  };
+
   const openQuickAdd = (
-    mode: 'expense' | 'income' = 'expense',
+    mode: QuickAddMode = 'expense',
     dateStr?: string,
     funding: FundingSource = 'bank'
   ) => {
-    setEditingExpense(null);
+    clearEditingTargets();
     setQuickAddMode(mode);
     setQuickAddDate(dateStr);
     setQuickAddFunding(funding);
     setQuickAddOpen(true);
   };
 
+  const openLogInvestment = (
+    assetId?: string,
+    funding: InvestmentFundingSource = 'investment_pool'
+  ) => {
+    clearEditingTargets();
+    setQuickAddAssetId(assetId);
+    setQuickAddInvFunding(funding);
+    setQuickAddMode('invest');
+    setQuickAddDate(todayStr);
+    setQuickAddOpen(true);
+  };
+
   const openEditExpense = (expense: ExpenseEntry) => {
+    clearEditingTargets();
     setEditingExpense(expense);
     setQuickAddMode('expense');
     setQuickAddDate(expense.date);
     setQuickAddFunding(expense.fundingSource ?? 'bank');
     setQuickAddOpen(true);
+  };
+
+  const openEditDeposit = (deposit: IncomeDeposit) => {
+    clearEditingTargets();
+    setEditingDeposit(deposit);
+    setQuickAddMode('income');
+    setQuickAddDate(deposit.date);
+    setQuickAddOpen(true);
+  };
+
+  const openEditInvestment = (entry: InvestmentEntry) => {
+    clearEditingTargets();
+    setEditingInvestment(entry);
+    setQuickAddMode('invest');
+    setQuickAddDate(entry.date);
+    setQuickAddOpen(true);
+  };
+
+  const openBucketControls = (tab: 'bank' | 'rule' | 'transfer' = 'bank') => {
+    setBucketSheetTab(tab);
+    setBucketSheetOpen(true);
   };
 
   const handleInstallClick = async () => {
@@ -475,6 +563,7 @@ export function App() {
     streamId: string;
     note: string;
     date: string;
+    customSplit?: BucketAmounts;
   }) => {
     setState((prev) => ({
       ...prev,
@@ -485,6 +574,7 @@ export function App() {
           amount: payload.amount,
           note: payload.note,
           date: payload.date,
+          customSplit: payload.customSplit,
           createdAt: new Date().toISOString(),
           checklistDone: {
             investment: false,
@@ -495,6 +585,86 @@ export function App() {
         },
         ...prev.deposits,
       ],
+    }));
+  };
+
+  const handleUpdateIncome = (
+    depositId: string,
+    payload: {
+      amount: number;
+      streamId: string;
+      note: string;
+      date: string;
+      customSplit?: BucketAmounts;
+    }
+  ) => {
+    setState((prev) => ({
+      ...prev,
+      deposits: prev.deposits.map((d) =>
+        d.id === depositId
+          ? {
+              ...d,
+              amount: payload.amount,
+              streamId: payload.streamId,
+              note: payload.note,
+              date: payload.date,
+              customSplit: payload.customSplit,
+            }
+          : d
+      ),
+    }));
+  };
+
+  const handleAddInvestment = (payload: {
+    assetId: string;
+    assetNameSnapshot: string;
+    amount: number;
+    date: string;
+    note: string;
+    fundingSource: InvestmentFundingSource;
+  }) => {
+    setState((prev) => ({
+      ...prev,
+      investmentEntries: [
+        {
+          id: generateUuid(),
+          assetId: payload.assetId,
+          assetNameSnapshot: payload.assetNameSnapshot,
+          amount: payload.amount,
+          date: payload.date,
+          note: payload.note,
+          fundingSource: payload.fundingSource,
+          cycleId: prev.cycle.id,
+          createdAt: new Date().toISOString(),
+        },
+        ...(prev.investmentEntries ?? []),
+      ],
+    }));
+  };
+
+  const handleUpdateInvestment = (
+    entryId: string,
+    payload: {
+      assetId: string;
+      assetNameSnapshot: string;
+      amount: number;
+      date: string;
+      note: string;
+      fundingSource: InvestmentFundingSource;
+    }
+  ) => {
+    setState((prev) => ({
+      ...prev,
+      investmentEntries: (prev.investmentEntries ?? []).map((entry) =>
+        entry.id === entryId ? { ...entry, ...payload } : entry
+      ),
+    }));
+  };
+
+  const handleDeleteInvestment = (entryId: string) => {
+    setState((prev) => ({
+      ...prev,
+      investmentEntries: (prev.investmentEntries ?? []).filter((entry) => entry.id !== entryId),
     }));
   };
 
@@ -633,6 +803,39 @@ export function App() {
     }));
   };
 
+  const handleUpdateBridge = (
+    bridgeId: string,
+    payload: {
+      source: BridgeSource;
+      label: string;
+      amount: number;
+      borrowedDate: string;
+      dueDate: string;
+    }
+  ) => {
+    setState((prev) => {
+      const target = (prev.bridges ?? []).find((b) => b.id === bridgeId);
+      const nextBridges = (prev.bridges ?? []).map((b) =>
+        b.id === bridgeId ? { ...b, ...payload } : b
+      );
+      const nextExpenses =
+        target?.expenseId
+          ? prev.expenses.map((e) =>
+              e.id === target.expenseId
+                ? {
+                    ...e,
+                    title: payload.label,
+                    amount: payload.amount,
+                    date: payload.borrowedDate,
+                    creditDueDate: payload.dueDate,
+                  }
+                : e
+            )
+          : prev.expenses;
+      return { ...prev, bridges: nextBridges, expenses: nextExpenses };
+    });
+  };
+
   const handleToggleBridgeRepaid = (bridgeId: string) => {
     setState((prev) => ({
       ...prev,
@@ -670,9 +873,22 @@ export function App() {
     }));
   };
 
+  const handleUpdateIncomeStream = (
+    streamId: string,
+    patch: { name?: string; color?: string; archived?: boolean }
+  ) => {
+    setState((prev) => ({
+      ...prev,
+      incomeStreams: prev.incomeStreams.map((s) =>
+        s.id === streamId ? { ...s, ...patch } : s
+      ),
+    }));
+  };
+
   const handleUpdateEmergencyConfig = (patch: {
     startingBalance?: number;
     monthlyNeedsBaseline?: number;
+    targetMonths?: number;
   }) => {
     setState((prev) => ({
       ...prev,
@@ -681,6 +897,43 @@ export function App() {
         ...patch,
       },
     }));
+  };
+
+  const handleSaveBankAnchor = (anchor: BankBalanceAnchor | null) => {
+    setState((prev) => ({ ...prev, bankBalanceAnchor: anchor }));
+  };
+
+  const handleSaveRuleConfig = (rule: AllocationRuleConfig) => {
+    setState((prev) => ({ ...prev, ruleConfig: rule }));
+  };
+
+  const handleSaveBucketAdjustments = (adjustments: BucketAmounts) => {
+    setState((prev) => ({ ...prev, bucketAdjustments: adjustments }));
+  };
+
+  const handleTransferBetweenBuckets = (
+    from: BucketKey | 'external',
+    to: BucketKey,
+    amount: number
+  ) => {
+    setState((prev) => {
+      const curr = prev.bucketAdjustments ?? {
+        needs: 0,
+        investment: 0,
+        emergency: 0,
+        enjoyment: 0,
+      };
+      const next: BucketAmounts = { ...curr };
+      if (from !== 'external') {
+        next[from] = round2(next[from] - amount);
+      }
+      next[to] = round2(next[to] + amount);
+      return { ...prev, bucketAdjustments: next };
+    });
+  };
+
+  const handleUpdateCumulativeInvested = (val: number) => {
+    setState((prev) => ({ ...prev, cumulativeInvestedTotal: round2(Math.max(0, val)) }));
   };
 
   const handleToggleAssetTransfer = (assetId: string, targetAmount: number) => {
@@ -735,6 +988,18 @@ export function App() {
     }));
   };
 
+  const handleUpdateFixedBill = (
+    billId: string,
+    payload: { name: string; amount: number; dueDay: number }
+  ) => {
+    setState((prev) => ({
+      ...prev,
+      fixedBills: prev.fixedBills.map((b) =>
+        b.id === billId ? { ...b, ...payload } : b
+      ),
+    }));
+  };
+
   const handleToggleBillPaid = (billId: string) => {
     setState((prev) => ({
       ...prev,
@@ -751,13 +1016,12 @@ export function App() {
     }));
   };
 
-  const handleUpdateTargetEndDate = (nextDate: string) => {
-    if (!nextDate) return;
+  const handleUpdateCycleInfo = (patch: Partial<CycleInfo>) => {
     setState((prev) => ({
       ...prev,
       cycle: {
         ...prev.cycle,
-        targetEndDate: nextDate,
+        ...patch,
       },
     }));
   };
@@ -770,8 +1034,13 @@ export function App() {
     const fresh = createDefaultState();
     setState(fresh);
     if (sbClient && session?.user) {
-      await clearAllCloudData(sbClient, session.user.id);
-      await performCloudSync(fresh);
+      try {
+        await clearAllCloudData(sbClient, session.user.id);
+        await performCloudSync(fresh);
+      } catch (err) {
+        setLastSyncError(err instanceof Error ? err.message : 'Failed to reset cloud data.');
+        setSyncStatus('error');
+      }
     }
   };
 
@@ -892,6 +1161,24 @@ export function App() {
 
       {/* Main Content */}
       <main className="mx-auto max-w-md px-4 pt-4 pb-32">
+        {syncStatus === 'error' && (
+          <div
+            role="alert"
+            className="mb-3 flex items-center justify-between gap-2 rounded-2xl border border-rose-200 bg-rose-50 px-3 py-2.5 text-xs text-rose-900"
+          >
+            <span className="truncate">
+              Sync issue: {lastSyncError || 'Saved locally — tap Retry.'}
+            </span>
+            <button
+              type="button"
+              onClick={() => void performCloudSync(latestStateRef.current)}
+              className="shrink-0 rounded-lg bg-rose-700 px-2.5 py-1 text-[11px] font-semibold text-white"
+            >
+              Retry Sync
+            </button>
+          </div>
+        )}
+
         {activeTab === 'home' && (
           <HomeView
             state={state}
@@ -907,7 +1194,8 @@ export function App() {
             onDeleteExpense={handleDeleteExpense}
             onToggleNoSpendDate={handleToggleNoSpendDate}
             onMarkBridgeRepaid={handleToggleBridgeRepaid}
-            onUpdateTargetEndDate={handleUpdateTargetEndDate}
+            onUpdateCycleInfo={handleUpdateCycleInfo}
+            onOpenBucketControls={openBucketControls}
           />
         )}
 
@@ -916,10 +1204,13 @@ export function App() {
             state={state}
             metrics={metrics}
             onOpenAddIncome={() => openQuickAdd('income')}
+            onEditDeposit={openEditDeposit}
+            onOpenRuleControls={() => openBucketControls('rule')}
             onToggleChecklistStep={handleToggleChecklistStep}
             onToggleBridgeRepaid={handleToggleBridgeRepaid}
             onDeleteDeposit={handleDeleteDeposit}
             onAddIncomeStream={handleAddIncomeStream}
+            onUpdateIncomeStream={handleUpdateIncomeStream}
             onUpdateEmergencyConfig={handleUpdateEmergencyConfig}
           />
         )}
@@ -930,6 +1221,11 @@ export function App() {
             metrics={metrics}
             onToggleAssetTransfer={handleToggleAssetTransfer}
             onUpdateInvestmentAssets={handleUpdateInvestmentAssets}
+            onOpenLogInvestment={openLogInvestment}
+            onEditInvestment={openEditInvestment}
+            onDeleteInvestment={handleDeleteInvestment}
+            onUpdateCumulativeInvested={handleUpdateCumulativeInvested}
+            onOpenBucketControls={openBucketControls}
             onUpdateSettings={handleUpdateSettings}
           />
         )}
@@ -940,8 +1236,9 @@ export function App() {
             metrics={metrics}
             userEmail={session?.user?.email}
             syncStatus={syncStatus}
+            lastSyncError={lastSyncError}
             pinEnabled={pinEnabled}
-            onSyncNow={() => void performCloudSync(state)}
+            onSyncNow={() => void performCloudSync(latestStateRef.current)}
             onSignOut={() => void handleSignOut()}
             onSetPin={async (pin) => {
               await setPinPasscode(pin, storageScope);
@@ -955,13 +1252,18 @@ export function App() {
             onLockNow={() => setPinUnlocked(false)}
             onToggleExpenseBucket={handleToggleExpenseBucket}
             onEditExpense={openEditExpense}
+            onEditDeposit={openEditDeposit}
+            onEditInvestment={openEditInvestment}
+            onDeleteInvestment={handleDeleteInvestment}
             onConfirmPlannedExpense={handleConfirmPlannedExpense}
             onDeleteExpense={handleDeleteExpense}
             onDeleteDeposit={handleDeleteDeposit}
             onAddBridge={handleAddBridge}
+            onUpdateBridge={handleUpdateBridge}
             onToggleBridgeRepaid={handleToggleBridgeRepaid}
             onDeleteBridge={handleDeleteBridge}
             onAddFixedBill={handleAddFixedBill}
+            onUpdateFixedBill={handleUpdateFixedBill}
             onToggleBillPaid={handleToggleBillPaid}
             onDeleteBill={handleDeleteBill}
             onCloseCycleSweep={handleCloseCycleSweep}
@@ -979,25 +1281,46 @@ export function App() {
         onOpenQuickAdd={() => openQuickAdd('expense', metrics.todayDate)}
       />
 
-      {/* Hybrid Expense + Income Quick-Add Bottom Sheet */}
+      {/* Hybrid Expense + Income + Invest Quick-Add Bottom Sheet */}
       <QuickAddSheet
         open={quickAddOpen}
         initialMode={quickAddMode}
         initialDate={quickAddDate}
         initialFundingSource={quickAddFunding}
+        initialAssetId={quickAddAssetId}
+        initialInvestmentFunding={quickAddInvFunding}
         editingExpense={editingExpense}
+        editingDeposit={editingDeposit}
+        editingInvestment={editingInvestment}
         activeCycleStartDate={state.cycle.startDate}
         activeCycleLabel={state.cycle.label}
         closedCycles={state.closedCycles}
         onClose={() => {
           setQuickAddOpen(false);
-          setEditingExpense(null);
+          clearEditingTargets();
         }}
         incomeStreams={state.incomeStreams}
+        investmentAssets={state.investmentAssets}
         metrics={metrics}
         onAddExpense={handleAddExpense}
         onUpdateExpense={handleUpdateExpense}
         onAddIncome={handleAddIncome}
+        onUpdateIncome={handleUpdateIncome}
+        onAddInvestment={handleAddInvestment}
+        onUpdateInvestment={handleUpdateInvestment}
+      />
+
+      {/* Manual Bank Balance, Split Rules & Bucket Transfer Sheet */}
+      <BucketControlSheet
+        open={bucketSheetOpen}
+        initialTab={bucketSheetTab}
+        onClose={() => setBucketSheetOpen(false)}
+        metrics={metrics}
+        bankBalanceAnchor={state.bankBalanceAnchor}
+        onSaveBankAnchor={handleSaveBankAnchor}
+        onSaveRuleConfig={handleSaveRuleConfig}
+        onSaveBucketAdjustments={handleSaveBucketAdjustments}
+        onTransferBetweenBuckets={handleTransferBetweenBuckets}
       />
 
       {/* Nightly Bedtime Check-In & Balance Reconciliation Sheet */}
